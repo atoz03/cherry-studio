@@ -1,9 +1,3 @@
-/**
- * Build-script coverage for download-binaries.js: the `zip-tree` extraction mode
- * (real extraction against a committed fixture, no fs mocking — the platform
- * unzip/Expand-Archive branch actually runs), the shippability rules in
- * verifyBundledBinaries, and the shared-cache linking and reclaim logic.
- */
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
 import * as os from 'node:os'
@@ -40,6 +34,30 @@ function makeTmpDir(prefix: string): string {
 afterEach(() => {
   for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true })
   tmpDirs = []
+})
+
+describe('extract – zip mode', () => {
+  it('extracts only the requested executable even on the Windows path', () => {
+    const outputDir = makeTmpDir('dl-zip-binary-')
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      extract(FIXTURE_ZIP, 'zip', outputDir, { strip: 'cmd', binaries: ['git.txt'] })
+    } finally {
+      Object.defineProperty(process, 'platform', platformDescriptor)
+    }
+
+    expect(fs.readdirSync(outputDir)).toEqual(['git.txt'])
+    expect(fs.readFileSync(path.join(outputDir, 'git.txt'), 'utf8')).toBe('fake git launcher\n')
+  })
+
+  it('names the archive and entry when the requested file is missing', () => {
+    const outputDir = makeTmpDir('dl-zip-missing-')
+
+    expect(() => extract(FIXTURE_ZIP, 'zip', outputDir, { strip: 'cmd', binaries: ['missing.exe'] })).toThrow(
+      'mingit-tree.zip is missing cmd/missing.exe'
+    )
+  })
 })
 
 describe('extract – zip-tree mode', () => {

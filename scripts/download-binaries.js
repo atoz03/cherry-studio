@@ -517,42 +517,23 @@ function download(url, dest) {
 }
 
 function extract(archivePath, archive, outputDir, pkg) {
-  if (archive === 'zip') {
-    if (process.platform === 'win32') {
-      const tmpExtract = path.join(outputDir, '__extract_tmp')
-      fs.mkdirSync(tmpExtract, { recursive: true })
-      try {
-        execFileSync(
-          'powershell',
-          ['-NoProfile', '-Command', `Expand-Archive -Path '${archivePath}' -DestinationPath '${tmpExtract}' -Force`],
-          { stdio: 'inherit' }
-        )
-        for (const b of pkg.binaries) {
-          const src = pkg.strip ? path.join(tmpExtract, pkg.strip, b) : path.join(tmpExtract, b)
-          fs.copyFileSync(src, path.join(outputDir, b))
+  if (archive === 'zip' || archive === 'zip-tree') {
+    // Windows 运行器混用 PowerShell 归档模块时，解压失败仍可能返回成功。
+    const AdmZip = require('adm-zip')
+    const zip = new AdmZip(archivePath)
+    if (archive === 'zip-tree') {
+      const destDir = path.join(outputDir, pkg.dir)
+      fs.rmSync(destDir, { recursive: true, force: true })
+      zip.extractAllTo(destDir)
+    } else {
+      for (const binary of pkg.binaries) {
+        const entryPath = pkg.strip ? `${pkg.strip}/${binary}` : binary
+        const entry = zip.getEntry(entryPath)
+        if (!entry || entry.isDirectory) {
+          throw new Error(`${path.basename(archivePath)} is missing ${entryPath}`)
         }
-      } finally {
-        fs.rmSync(tmpExtract, { recursive: true, force: true })
+        fs.writeFileSync(path.join(outputDir, binary), entry.getData())
       }
-    } else {
-      const globs = pkg.binaries.map((b) => (pkg.strip ? `${pkg.strip}/${b}` : b))
-      execFileSync('unzip', ['-o', '-j', archivePath, ...globs, '-d', outputDir], { stdio: 'inherit' })
-    }
-  } else if (archive === 'zip-tree') {
-    // Full-tree extraction (MinGit): preserve the whole directory layout under
-    // pkg.dir instead of copying out individual binaries. Wipe first so a stale
-    // tree from an older version can't leave orphaned files behind.
-    const destDir = path.join(outputDir, pkg.dir)
-    fs.rmSync(destDir, { recursive: true, force: true })
-    fs.mkdirSync(destDir, { recursive: true })
-    if (process.platform === 'win32') {
-      execFileSync(
-        'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`],
-        { stdio: 'inherit' }
-      )
-    } else {
-      execFileSync('unzip', ['-o', '-q', archivePath, '-d', destDir], { stdio: 'inherit' })
     }
   } else if (archive === 'tar.gz') {
     // Extract to a tmp dir and copy only the listed binaries — tarballs often
