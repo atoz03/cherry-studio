@@ -2092,8 +2092,9 @@ describe('GlobalSearchPanel', () => {
     await screen.findByRole('option', { name: /Writing Assistant/ })
     await user.keyboard('{Enter}')
 
-    expect(screen.getByTestId('resource-edit-dialog-host')).toHaveAttribute('data-kind', 'assistant')
-    expect(screen.getByTestId('resource-edit-dialog-host')).toHaveAttribute('data-id', 'assistant-1')
+    const editor = await screen.findByTestId('resource-edit-dialog-host')
+    expect(editor).toHaveAttribute('data-kind', 'assistant')
+    expect(editor).toHaveAttribute('data-id', 'assistant-1')
     expect(mocks.openTab).not.toHaveBeenCalledWith(
       '/app/library?resourceType=assistant&action=edit&id=assistant-1',
       expect.anything()

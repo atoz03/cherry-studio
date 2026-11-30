@@ -1,5 +1,5 @@
 import { ChevronDown, Clock3, CornerDownLeft, Search, X } from 'lucide-react'
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -20,10 +20,7 @@ import { usePersistCache } from '@data/hooks/useCache'
 import { useInvalidateCache } from '@data/hooks/useDataApi'
 import { usePreference } from '@data/hooks/usePreference'
 import { loggerService } from '@logger'
-import {
-  ResourceEditDialogHost,
-  type ResourceEditDialogTarget
-} from '@renderer/components/resourceCatalog/dialogs/edit'
+import type { ResourceEditDialogTarget } from '@renderer/components/resourceCatalog/dialogs/edit'
 import {
   type DynamicVirtualListRef,
   GroupedVirtualList,
@@ -51,10 +48,7 @@ import {
   type GlobalSearchPanelGroupFooter,
   sanitizeGlobalSearchRecentEntries
 } from './globalSearchGroups'
-import {
-  GlobalSearchMessagePreviewPanel,
-  type GlobalSearchMessagePreviewTarget
-} from './GlobalSearchMessagePreviewPanel'
+import type { GlobalSearchMessagePreviewTarget } from './GlobalSearchMessagePreviewPanel'
 import {
   GlobalMessageSearchGroupHeader,
   GlobalMessageSearchRow,
@@ -83,6 +77,17 @@ import {
   useGlobalSearchPanelData
 } from './useGlobalSearchPanelData'
 import { GLOBAL_SEARCH_QUERY_DEBOUNCE_MS, useImeAwareDebouncedValue } from './useImeAwareDebouncedValue'
+
+const GlobalSearchMessagePreviewPanel = lazy(() =>
+  import('./GlobalSearchMessagePreviewPanel').then(({ GlobalSearchMessagePreviewPanel }) => ({
+    default: GlobalSearchMessagePreviewPanel
+  }))
+)
+const ResourceEditDialogHost = lazy(() =>
+  import('@renderer/components/resourceCatalog/dialogs/edit').then(({ ResourceEditDialogHost }) => ({
+    default: ResourceEditDialogHost
+  }))
+)
 
 type GlobalSearchPanelProps = {
   onClose: () => void
@@ -1094,13 +1099,15 @@ export function GlobalSearchPanel({ onClose }: GlobalSearchPanelProps) {
       <div className={cn('min-h-0 flex-1', showSearchControls && 'border-border-subtle border-t')}>
         {isMessageSearchMode ? (
           messagePreviewTarget ? (
-            <GlobalSearchMessagePreviewPanel
-              className="h-full min-w-0"
-              searchQuery={deferredQuery}
-              target={messagePreviewTarget}
-              onClose={() => setMessagePreviewTarget(null)}
-              onOpenMessage={openMessagePreviewMessage}
-            />
+            <Suspense fallback={null}>
+              <GlobalSearchMessagePreviewPanel
+                className="h-full min-w-0"
+                searchQuery={deferredQuery}
+                target={messagePreviewTarget}
+                onClose={() => setMessagePreviewTarget(null)}
+                onOpenMessage={openMessagePreviewMessage}
+              />
+            </Suspense>
           ) : (
             messageResultsContent
           )
@@ -1193,12 +1200,16 @@ export function GlobalSearchPanel({ onClose }: GlobalSearchPanelProps) {
           </KbdGroup>
         </div>
       )}
-      <ResourceEditDialogHost
-        target={editDialogTarget}
-        onOpenChange={(open) => {
-          if (!open) setEditDialogTarget(null)
-        }}
-      />
+      {editDialogTarget ? (
+        <Suspense fallback={null}>
+          <ResourceEditDialogHost
+            target={editDialogTarget}
+            onOpenChange={(open) => {
+              if (!open) setEditDialogTarget(null)
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   )
 }
