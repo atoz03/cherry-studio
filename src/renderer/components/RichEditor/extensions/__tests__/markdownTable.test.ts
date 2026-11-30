@@ -1,11 +1,14 @@
-import type { JSONContent } from '@tiptap/core'
+import { getSchema, type JSONContent } from '@tiptap/core'
 import { MarkdownManager } from '@tiptap/markdown'
 import { StarterKit } from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
 
-import { MarkdownTable } from '../markdownTable'
+import { TableCell, TableHeader, TableRow } from '@cherrystudio/extension-table-plus'
 
-const manager = new MarkdownManager({ extensions: [StarterKit, MarkdownTable] })
+import { createMarkdownTable } from '../markdownTable'
+
+const extensions = [StarterKit, createMarkdownTable(() => getSchema(extensions)), TableCell, TableHeader, TableRow]
+const manager = new MarkdownManager({ extensions })
 
 const cell = (type: 'tableHeader' | 'tableCell', text: string): JSONContent => ({
   type,

@@ -1,4 +1,6 @@
-import { DeleteObjectCommand, ListObjectsV2Command, type S3Client } from '@aws-sdk/client-s3'
+import { Readable } from 'node:stream'
+
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, type S3Client } from '@aws-sdk/client-s3'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { S3Config } from '@shared/types/backup'
@@ -128,5 +130,25 @@ describe('S3Storage', () => {
     const command = send.mock.calls[0][0]
     expect(command).toBeInstanceOf(DeleteObjectCommand)
     expect(command.input).toEqual({ Bucket: 'backups', Key: 'cherry-studio/test/backup.zip' })
+  })
+
+  it('gets and deletes the listed object when its nested folder repeats the root', async () => {
+    const storage = new S3Storage({ ...config, root: 'backups' })
+    const key = 'backups/backups/backup.zip'
+    const body = Readable.from(['backup'])
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({ Contents: [{ Key: key }] })
+      .mockResolvedValue({ Body: body })
+    Object.assign(storage, { client: { send } })
+
+    const [file] = await storage.listFiles()
+    await expect(storage.getFileStream(file.key)).resolves.toBe(body)
+    await storage.deleteFile(file.key)
+
+    expect(send.mock.calls[1][0]).toBeInstanceOf(GetObjectCommand)
+    expect(send.mock.calls[1][0].input.Key).toBe(key)
+    expect(send.mock.calls[2][0]).toBeInstanceOf(DeleteObjectCommand)
+    expect(send.mock.calls[2][0].input.Key).toBe(key)
   })
 })

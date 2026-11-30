@@ -13,6 +13,14 @@ const expectVerbatimSlices = (text: string, chunks: TextChunk[]) => {
 }
 
 describe('splitTextWithOffsets', () => {
+  it('preserves supplementary CJK and emoji even at one-unit chunk boundaries', () => {
+    const text = '甲𠮷😀乙'
+    const chunks = splitTextWithOffsets(text, { chunkSize: 1, chunkOverlap: 0 })
+
+    expect(chunks.map((chunk) => chunk.text).join('')).toBe(text)
+    expect(chunks.every((chunk) => chunk.text.isWellFormed())).toBe(true)
+    expectVerbatimSlices(text, chunks)
+  })
   it('returns nothing for empty or whitespace-only text', () => {
     expect(splitTextWithOffsets('', { chunkSize: 50, chunkOverlap: 10 })).toEqual([])
     expect(splitTextWithOffsets('   \n\t  ', { chunkSize: 50, chunkOverlap: 10 })).toEqual([])

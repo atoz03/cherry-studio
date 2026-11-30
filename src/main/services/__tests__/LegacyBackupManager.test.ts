@@ -1197,7 +1197,7 @@ describe('BackupManager direct v2 data compatibility', () => {
       },
       {
         type: 'file',
-        basename: 'cherry-studio.20260804015000.other-test-host.mac.zip',
+        basename: 'cherry-studio.20260804015000.other.test-host.mac.zip',
         lastmod: '2026-08-04T01:50:00.000Z',
         size: 1
       },

@@ -12,6 +12,16 @@ function expectVerbatimSlices(chunked: ChunkedKnowledgeContent) {
 }
 
 describe('refineChunksByTokenLimit', () => {
+  it('keeps supplementary characters intact at hard cuts and overlap boundaries', async () => {
+    const text = 'a😀b𠮷c'
+    const refined = await refineChunksByTokenLimit(
+      { contentText: text, chunks: [{ unitIndex: 0, charStart: 0, charEnd: text.length, text }] },
+      { maxTokens: 3, overlapTokens: 1, countTokens: countChars }
+    )
+
+    expect(refined.chunks.map((chunk) => chunk.text)).toEqual(['a😀', 'b𠮷', 'c'])
+    expectVerbatimSlices(refined)
+  })
   it('keeps chunks that are already within the token limit', async () => {
     const chunked: ChunkedKnowledgeContent = {
       contentText: 'alpha\n\nbeta',

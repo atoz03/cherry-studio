@@ -281,10 +281,13 @@ class BackupManager {
 
     try {
       signal?.throwIfAborted()
+      const prefix = 'cherry-studio.'
       const suffix = `.${getHostname() || 'unknown'}.${getDeviceType() || 'unknown'}.zip`
-      const files = (await listFiles(signal)).filter(
-        (file) => file.fileName.startsWith('cherry-studio.') && file.fileName.endsWith(suffix)
-      )
+      const files = (await listFiles(signal)).filter(({ fileName }) => {
+        if (!fileName.startsWith(prefix) || !fileName.endsWith(suffix)) return false
+        const timestamp = fileName.slice(prefix.length, -suffix.length)
+        return /^\d{14}(?:\d{3})?$/.test(timestamp)
+      })
       for (const file of files.slice(maxBackups)) {
         await this.deleteWithRetry(file.fileName, deleteFile, signal, deleteAttempts)
       }

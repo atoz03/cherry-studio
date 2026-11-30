@@ -14,6 +14,7 @@ import { agentWorkspaceTable } from '@data/db/schemas/agentWorkspace'
 import { assistantTable } from '@data/db/schemas/assistant'
 import { fileEntryTable } from '@data/db/schemas/file'
 import { chatMessageFileRefTable, paintingFileRefTable } from '@data/db/schemas/fileRelations'
+import { jobTable } from '@data/db/schemas/job'
 import { messageTable } from '@data/db/schemas/message'
 import { paintingTable } from '@data/db/schemas/painting'
 import { topicTable } from '@data/db/schemas/topic'
@@ -93,6 +94,22 @@ function makeCtx(input: { emptyAll?: boolean } = {}): JobContext<{ emptyAll?: bo
 
 describe('trashPurgeJobHandler', () => {
   const dbh = setupTestDatabase()
+
+  function makeEmptyCtx() {
+    const context = makeCtx({ emptyAll: true })
+    dbh.db
+      .insert(jobTable)
+      .values({
+        id: context.jobId,
+        type: 'trash.purge',
+        queue: 'trash.purge',
+        status: 'running',
+        scheduledAt: Date.now(),
+        input: context.input
+      })
+      .run()
+    return context
+  }
 
   beforeEach(() => {
     agentJobsServiceMock.reconcileAgentSchedules.mockClear()
@@ -573,7 +590,7 @@ describe('trashPurgeJobHandler', () => {
       { id: 'topic-active', name: 'active', orderKey: 'a1' }
     ])
 
-    const result = await trashPurgeJobHandler.execute(makeCtx({ emptyAll: true }))
+    const result = await trashPurgeJobHandler.execute(makeEmptyCtx())
 
     expect(result).toMatchObject({ skipped: false, purged: expect.objectContaining({ topic: 1 }) })
     expect(allIds(dbh.db.select({ id: topicTable.id }).from(topicTable).all())).toEqual(['topic-active'])
@@ -604,7 +621,7 @@ describe('trashPurgeJobHandler', () => {
       role: 'attachment'
     })
 
-    const result = await trashPurgeJobHandler.execute(makeCtx({ emptyAll: true }))
+    const result = await trashPurgeJobHandler.execute(makeEmptyCtx())
 
     expect(result).toMatchObject({
       purged: expect.objectContaining({ fileEntry: 1 }),
@@ -619,7 +636,7 @@ describe('trashPurgeJobHandler', () => {
       entryCleanup: { outcome: 'completed', candidates: 100, deleted: 100, hasPendingWork: true }
     }))
 
-    const result = await trashPurgeJobHandler.execute(makeCtx({ emptyAll: true }))
+    const result = await trashPurgeJobHandler.execute(makeEmptyCtx())
 
     expect(result).toMatchObject({ reclaimed: false })
   })

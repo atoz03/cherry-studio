@@ -160,6 +160,21 @@ describe('native markdown round-trip matrix', () => {
     expect(out).toContain('| 1 | 2 |')
   })
 
+  it.each([
+    [
+      'colspan',
+      '<tr><th colspan="2">季度</th><th>合计</th></tr><tr><td>Q1</td><td>销售</td><td><strong>125</strong></td></tr>'
+    ],
+    ['rowspan', '<tr><th>季度</th><th>合计</th></tr><tr><td rowspan="2">Q1</td><td>125</td></tr><tr><td>5</td></tr>']
+  ])('preserves %s and all cell contents across a Markdown save and reopen', (span, rows) => {
+    const original = make(`<table>${rows}</table>\n\nAfter the table`)
+    const reopened = make(original.getMarkdown())
+
+    expect(reopened.view.dom.querySelector(`[${span}="2"]`)).not.toBeNull()
+    expect(reopened.getJSON()).toEqual(original.getJSON())
+    expect(reopened.state.doc.firstChild?.textContent).toContain('125')
+  })
+
   it('parses and round-trips YAML front matter', () => {
     const src = '---\ntitle: Hi\n---\n\nBody text'
     const top = parse(src)[0]
