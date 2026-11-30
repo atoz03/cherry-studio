@@ -1,7 +1,7 @@
 import type { UIMessageChunk } from 'ai'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { StreamChunkPayload } from '@shared/ai/transport'
+import type { AiStreamAttachResponse, StreamChunkPayload } from '@shared/ai/transport'
 import type { UniqueModelId } from '@shared/data/types/model'
 import type { SerializedError } from '@shared/types/error'
 
@@ -58,7 +58,7 @@ function createMockAiApi() {
   }
   const mockApi = {
     streamOpen: vi.fn().mockResolvedValue({ mode: 'started' }),
-    streamAttach: vi.fn().mockResolvedValue({ status: 'attached', bufferedChunks: [] }),
+    streamAttach: vi.fn().mockResolvedValue({ status: 'attached', bufferedChunks: [], replayWindow: {} }),
     streamDetach: vi.fn().mockResolvedValue(undefined),
     streamAbort: vi.fn().mockResolvedValue(undefined),
     onStreamChunk: vi.fn((cb) => {
@@ -109,9 +109,12 @@ function createMockAiApi() {
       executionId: UniqueModelId,
       chunk: UIMessageChunk,
       anchorMessageId?: string,
-      attemptId = 1
+      attemptId = 1,
+      sequence?: number,
+      firstSequence?: number
     ) => {
-      for (const cb of [...listeners.chunk]) cb({ topicId, executionId, attemptId, anchorMessageId, chunk })
+      for (const cb of [...listeners.chunk])
+        cb({ topicId, executionId, attemptId, anchorMessageId, chunk, sequence, firstSequence })
     },
     emitDone: (
       topicId: string,
@@ -344,10 +347,10 @@ describe('TopicStreamSubscription', () => {
 
   it('detaches once attach resolves when the execution unregistered while attach was in flight', async () => {
     // Hold streamAttach open so register→unregister both happen before it resolves.
-    let resolveAttach!: (res: { status: 'attached'; bufferedChunks: StreamChunkPayload[] }) => void
+    let resolveAttach!: (res: Extract<AiStreamAttachResponse, { status: 'attached' }>) => void
     mock.mockApi.streamAttach.mockImplementationOnce(
       () =>
-        new Promise<{ status: 'attached'; bufferedChunks: StreamChunkPayload[] }>((resolve) => {
+        new Promise<Extract<AiStreamAttachResponse, { status: 'attached' }>>((resolve) => {
           resolveAttach = resolve
         })
     )
@@ -359,7 +362,7 @@ describe('TopicStreamSubscription', () => {
     expect(mock.mockApi.streamDetach).not.toHaveBeenCalled()
 
     // Resolving attach must detach once, with no branches left to keep Main's listener.
-    resolveAttach({ status: 'attached', bufferedChunks: [] })
+    resolveAttach({ status: 'attached', bufferedChunks: [], replayWindow: {} })
     await tick()
     expect(mock.mockApi.streamDetach).toHaveBeenCalledTimes(1)
     expect(mock.mockApi.streamDetach).toHaveBeenCalledWith({ topicId: TOPIC })
@@ -385,6 +388,7 @@ describe('TopicStreamSubscription', () => {
   it('demuxes attach-replay bufferedChunks by executionId', async () => {
     mock.mockApi.streamAttach.mockResolvedValueOnce({
       status: 'attached',
+      replayWindow: {},
       bufferedChunks: [
         { topicId: TOPIC, executionId: A, attemptId: 1, chunk: textChunk('replayA') },
         { topicId: TOPIC, executionId: B, attemptId: 1, chunk: textChunk('replayB') }
@@ -400,9 +404,54 @@ describe('TopicStreamSubscription', () => {
     sub.dispose()
   })
 
+  it('delivers replay and newer live text once, before an early terminal event', async () => {
+    let resolveAttach!: (res: AiStreamAttachResponse) => void
+    mock.mockApi.streamAttach.mockImplementationOnce(() => new Promise((resolve) => (resolveAttach = resolve)))
+
+    const sub = new TopicStreamSubscription(TOPIC)
+    const stream = sub.register(A, undefined, 1)
+    const start = { type: 'text-start', id: 't' } as const
+    mock.emitChunk(TOPIC, A, textChunk('lo'), undefined, 1, 3)
+    mock.emitChunk(TOPIC, A, textChunk(' world'), undefined, 1, 4)
+    mock.emitDone(TOPIC, A, 'success', true)
+    resolveAttach({
+      status: 'attached',
+      replayWindow: { 1: { first: 1, last: 3 } },
+      bufferedChunks: [
+        { topicId: TOPIC, executionId: A, attemptId: 1, sequence: 1, chunk: start },
+        { topicId: TOPIC, executionId: A, attemptId: 1, sequence: 3, chunk: textChunk('hello') }
+      ]
+    })
+
+    expect(await readAll(stream)).toEqual([start, textChunk('hello'), textChunk(' world')])
+    sub.dispose()
+  })
+
+  it('preserves live text older than the replay ring when live events cover the replay range', async () => {
+    let resolveAttach!: (res: AiStreamAttachResponse) => void
+    mock.mockApi.streamAttach.mockImplementationOnce(() => new Promise((resolve) => (resolveAttach = resolve)))
+
+    const sub = new TopicStreamSubscription(TOPIC)
+    sub.listen()
+    mock.emitChunk(TOPIC, A, { type: 'text-start', id: 't' }, undefined, 1, 1)
+    mock.emitChunk(TOPIC, A, textChunk('full text'), undefined, 1, 3, 2)
+    const stream = sub.register(A, undefined, 1)
+    resolveAttach({
+      status: 'attached',
+      replayWindow: { 1: { first: 3, last: 3 } },
+      bufferedChunks: [{ topicId: TOPIC, executionId: A, attemptId: 1, sequence: 3, chunk: textChunk('text') }]
+    })
+    await tick()
+    mock.emitDone(TOPIC, A, 'success', true)
+
+    expect(await readAll(stream)).toEqual([{ type: 'text-start', id: 't' }, textChunk('full text')])
+    sub.dispose()
+  })
+
   it('retires covered sibling branches from attach replay when the topic reaches its attempt watermark', async () => {
     mock.mockApi.streamAttach.mockResolvedValueOnce({
       status: 'attached',
+      replayWindow: {},
       bufferedChunks: [
         { topicId: TOPIC, executionId: A, attemptId: 2, anchorMessageId: 'assistant-a', chunk: textChunk('replayA') },
         { topicId: TOPIC, executionId: B, attemptId: 1, anchorMessageId: 'assistant-b', chunk: textChunk('replayB') }
@@ -430,10 +479,10 @@ describe('TopicStreamSubscription', () => {
   })
 
   it('does not reopen covered attempts when the topic terminal arrives before attach replay', async () => {
-    let resolveAttach!: (res: { status: 'attached'; bufferedChunks: StreamChunkPayload[] }) => void
+    let resolveAttach!: (res: Extract<AiStreamAttachResponse, { status: 'attached' }>) => void
     mock.mockApi.streamAttach.mockImplementationOnce(
       () =>
-        new Promise<{ status: 'attached'; bufferedChunks: StreamChunkPayload[] }>((resolve) => {
+        new Promise<Extract<AiStreamAttachResponse, { status: 'attached' }>>((resolve) => {
           resolveAttach = resolve
         })
     )
@@ -445,6 +494,7 @@ describe('TopicStreamSubscription', () => {
     mock.emitDone(TOPIC, B, 'success', true, 'assistant-b', 1, 2)
     resolveAttach({
       status: 'attached',
+      replayWindow: {},
       bufferedChunks: [
         { topicId: TOPIC, executionId: A, attemptId: 2, anchorMessageId: 'assistant-a', chunk: textChunk('replayA') },
         { topicId: TOPIC, executionId: B, attemptId: 1, anchorMessageId: 'assistant-b', chunk: textChunk('replayB') }
@@ -452,7 +502,7 @@ describe('TopicStreamSubscription', () => {
     })
     await tick()
 
-    expect(await readAll(live)).toEqual([])
+    expect(await readAll(live)).toEqual([textChunk('replayB')])
     expect(sub.hasAnyOpenBranch()).toBe(false)
     sub.dispose()
   })
@@ -460,6 +510,7 @@ describe('TopicStreamSubscription', () => {
   it('retires covered replay branches on a terminal error watermark', async () => {
     mock.mockApi.streamAttach.mockResolvedValueOnce({
       status: 'attached',
+      replayWindow: {},
       bufferedChunks: [
         { topicId: TOPIC, executionId: A, attemptId: 1, anchorMessageId: 'assistant-a', chunk: textChunk('replayA') }
       ] satisfies StreamChunkPayload[]

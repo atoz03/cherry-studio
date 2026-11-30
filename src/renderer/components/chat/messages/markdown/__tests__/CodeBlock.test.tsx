@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { type RefObject, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ScrollOwnershipProvider } from '../../list/ScrollOwnershipContext'
 import CodeBlock from '../CodeBlock'
 
 // Hoisted mocks
@@ -13,14 +15,20 @@ const mocks = vi.hoisted(() => {
     getCodeBlockId: vi.fn(),
     isCodeFenceIncomplete: false,
     renderConfig: { codeFancyBlock: true },
-    CodeBlockView: vi.fn(({ onSave, children }) => (
-      <div>
-        <code>{children}</code>
-        <button type="button" onClick={() => onSave('new code content')}>
-          Save
-        </button>
-      </div>
-    )),
+    CodeBlockView: vi.fn(({ onSave, children, ref, onExpansionChange }) => {
+      const [expanded, setExpanded] = useState(false)
+      return (
+        <div ref={ref}>
+          <code>{expanded ? children : children.split('\n')[0]}</code>
+          <button type="button" onClick={() => onSave('new code content')}>
+            Save
+          </button>
+          <button type="button" onClick={() => onExpansionChange(true, () => setExpanded(true))}>
+            Expand
+          </button>
+        </div>
+      )
+    }),
     HtmlArtifactsCard: vi.fn(({ onSave, html, isStreaming }) => (
       <div>
         <div>{html}</div>
@@ -87,6 +95,28 @@ describe('CodeBlock', () => {
     // Default mock return values
     mocks.getCodeBlockId.mockReturnValue('test-code-block-id')
     mocks.isCodeFenceIncomplete = false
+  })
+
+  it('anchors the expanded code block in the chat viewport before revealing more code', () => {
+    const scroller: RefObject<HTMLDivElement | null> = { current: null }
+    const requestReadingControl = vi.fn((anchor: HTMLElement | null) => {
+      expect(anchor?.textContent).not.toContain('second line')
+      expect(scroller.current?.contains(anchor)).toBe(true)
+    })
+    render(
+      <ScrollOwnershipProvider scrollContainerRef={scroller} requestReadingControl={requestReadingControl}>
+        <div ref={scroller}>
+          <CodeBlock {...defaultProps}>{'first line\nsecond line'}</CodeBlock>
+        </div>
+      </ScrollOwnershipProvider>
+    )
+    scroller.current!.scrollTop = 500
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
+
+    expect(requestReadingControl).toHaveBeenCalledOnce()
+    expect(screen.getByText(/second line/)).toBeInTheDocument()
+    expect(scroller.current?.scrollTop).toBe(500)
   })
 
   describe('rendering', () => {

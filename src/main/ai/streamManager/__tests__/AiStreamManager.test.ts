@@ -2003,26 +2003,32 @@ describe('AiStreamManager', () => {
       // WebContents-shaped stub.
       const response = mgr.attach(sender as unknown as Electron.WebContents, { topicId: 'a' })
       const attemptId = mgr.inspect('a')?.executions[0].attemptId
+      if (attemptId === undefined) throw new Error('缺少模型尝试序号')
 
       expect(response).toEqual({
         status: 'attached',
+        replayWindow: { [attemptId]: { first: 1, last: 4 } },
         bufferedChunks: [
           {
             topicId: 'a',
             executionId: 'provider-a::model-a',
             attemptId,
+            sequence: 1,
             chunk: { type: 'text-start', id: 'p1' }
           },
           {
             topicId: 'a',
             executionId: 'provider-a::model-a',
             attemptId,
+            sequence: 3,
+            firstSequence: 2,
             chunk: { type: 'text-delta', id: 'p1', delta: 'hello' }
           },
           {
             topicId: 'a',
             executionId: 'provider-a::model-a',
             attemptId,
+            sequence: 4,
             chunk: { type: 'text-end', id: 'p1' }
           }
         ]

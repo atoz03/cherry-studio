@@ -195,6 +195,9 @@ namespace bags remain exclusive to `providerOptions`, non-JSON requests are
 left unchanged, and SDK-produced body fields take precedence over custom
 parameters.
 
+普通聊天的 OpenAI Chat Completions 请求只发送一个输出 token 上限。服务商明确拒绝
+用量统计选项或 token 字段时，各允许一次兼容重试，保留原有消息和 token 上限。
+
 ## Where to read more
 
 - Code: `src/main/ai/runtime/aiSdk/params/`

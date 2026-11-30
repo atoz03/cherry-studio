@@ -77,6 +77,7 @@ import type { AgentLoopHooks, AgentOptions } from '../loop/types'
 import { assembleSystemPrompt } from './assembleSystemPrompt'
 import { buildTelemetry } from './buildTelemetry'
 import { resolveCapabilities } from './capabilities'
+import { createChatCompatibilityFetch } from './chatCompatibilityFetch'
 import { collectFromFeatures } from './collectFromFeatures'
 import { createCustomParamsFetch, selectCustomBodyParameters } from './customParamsFetch'
 import type { RequestFeature } from './feature'
@@ -747,6 +748,16 @@ function buildAgentOptions(
     { standardParams, providerOptions: effectiveProviderOptions, bodyParams },
     model
   )
+  if (
+    endpointType === ENDPOINT_TYPE.OPENAI_CHAT_COMPLETIONS &&
+    request.conversation.topicId &&
+    request.contextOwner !== 'caller' &&
+    !('runtime' in request && request.runtime)
+  ) {
+    sdkConfig.providerSettings.fetch = createChatCompatibilityFetch(
+      sdkConfig.providerSettings.fetch ?? globalThis.fetch
+    )
+  }
   // Capture only filtered body parameters; a fetch closure cannot be sanitized later.
   if (Object.keys(sanitized.bodyParams).length > 0) {
     sdkConfig.providerSettings.fetch = createCustomParamsFetch(

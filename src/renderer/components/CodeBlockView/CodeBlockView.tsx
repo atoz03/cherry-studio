@@ -53,6 +53,8 @@ interface Props {
   children: string
   language: string
   onSave?: (newContent: string) => void
+  ref?: React.Ref<HTMLDivElement>
+  onExpansionChange?: (expanded: boolean, update: () => void) => void
   editable?: boolean
   allowExecution?: boolean
   isStreaming?: boolean
@@ -82,6 +84,8 @@ export const CodeBlockView: React.FC<Props> = memo((props) => {
     children,
     language,
     onSave,
+    ref,
+    onExpansionChange,
     editable = true,
     allowExecution = true,
     isStreaming = false,
@@ -169,7 +173,15 @@ export const CodeBlockView: React.FC<Props> = memo((props) => {
 
   const [expandOverride, setExpandOverride] = useState(!codeCollapsible)
   const [wrapOverride, setWrapOverride] = useState(codeWrappable)
-  const handleRequestExpand = useCallback(() => setExpandOverride(true), [])
+  const changeExpansion = useCallback(
+    (expanded: boolean) => {
+      const update = () => setExpandOverride(expanded)
+      if (onExpansionChange) onExpansionChange(expanded, update)
+      else update()
+    },
+    [onExpansionChange]
+  )
+  const handleRequestExpand = useCallback(() => changeExpansion(true), [changeExpansion])
 
   // 重置用户操作
   useEffect(() => {
@@ -258,7 +270,7 @@ export const CodeBlockView: React.FC<Props> = memo((props) => {
   const showPreviewTools =
     Boolean(specialViewDefinition?.supportsImageActions) && (viewMode === 'special' || viewMode === 'split')
 
-  const handleToggleExpanded = useCallback(() => setExpandOverride((current) => !current), [])
+  const handleToggleExpanded = useCallback(() => changeExpansion(!shouldExpand), [changeExpansion, shouldExpand])
   const handleToggleWrapped = useCallback(() => setWrapOverride((current) => !current), [])
 
   useCopyTool({
@@ -431,6 +443,7 @@ export const CodeBlockView: React.FC<Props> = memo((props) => {
 
   return (
     <div
+      ref={ref}
       data-ui="part:code-block"
       className={cn(
         'code-block relative w-full min-w-0 overflow-clip rounded-lg border-[0.5px] border-border bg-background-subtle',

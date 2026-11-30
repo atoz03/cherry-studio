@@ -68,12 +68,9 @@ class that owns:
   arrive before React registers A2's reader, so the transport must
   buffer them under `executionId + anchorMessageId` instead of routing
   them to the closed A1a branch.
-- **Synchronous controller creation.** The branch's
-  `ReadableStreamDefaultController` is created during the
-  `new ReadableStream({ start })` call (synchronous), so chunks that
-  arrived between `register` and the reader's first `read()` are
-  already buffered in the stream's internal queue — late readers never
-  miss replayed chunks.
+- **回放与实时事件的交接。** 连接确认前收到的实时事件暂存在订阅中。确认后按执行尝试的
+  序号去重，先交付回放和后续数据，再处理结束事件。若实时数据已覆盖整个回放区间，优先保留
+  其中更早的内容。
 - **Terminal demux.** `ai.stream.done` / `ai.stream.error` close the
   matching branch and fan out an `ExecutionTerminal` (`{ isAbort,
   isError }`) to listeners; if the payload carries `isTopicDone` or no

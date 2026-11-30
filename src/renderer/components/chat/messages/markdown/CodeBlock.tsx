@@ -8,6 +8,7 @@ import HtmlArtifactsCard from '@renderer/components/CodeBlockView/HtmlArtifactsC
 import { INLINE_CODE_CLASS, useMarkdownCode } from '@renderer/components/markdown'
 import { getCodeBlockId } from '@renderer/utils/markdownLight'
 
+import { useScrollAnchor } from '../blocks/useScrollAnchor'
 import { useMessageRenderConfig, useOptionalMessageListActions } from '../MessageListProvider'
 import type { InlineHtmlPreviewMode } from './ChatMarkdown'
 import { classifyHtmlArtifactSource } from './plugins/remarkHtmlArtifact'
@@ -39,6 +40,11 @@ const CodeBlock: React.FC<Props> = ({
   const children = rawChildren ?? ''
   const { text, language, isIncomplete } = useMarkdownCode(children, className)
   const { codeFancyBlock } = useMessageRenderConfig()
+  const { anchorRef, withScrollAnchor } = useScrollAnchor<HTMLDivElement>()
+  const handleExpansionChange = useCallback(
+    (expanded: boolean, update: () => void) => withScrollAnchor(update, { enterReadingMode: expanded }),
+    [withScrollAnchor]
+  )
 
   // 代码块 id
   const id = useMemo(() => getCodeBlockId(node?.position?.start), [node?.position?.start])
@@ -111,8 +117,10 @@ const CodeBlock: React.FC<Props> = ({
 
     return (
       <CodeBlockView
+        ref={anchorRef}
         language={language}
         onSave={handleSave}
+        onExpansionChange={handleExpansionChange}
         editable={canSaveCodeBlock}
         isStreaming={isStreaming || isIncomplete}>
         {text}

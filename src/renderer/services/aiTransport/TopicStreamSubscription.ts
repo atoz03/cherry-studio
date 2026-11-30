@@ -34,7 +34,10 @@ interface Branch {
   stream: ReadableStream<UIMessageChunk>
   controller: ReadableStreamDefaultController<UIMessageChunk> | null
   closed: boolean
+  openedParts: Set<string>
 }
+
+type PendingEvent = { chunk: StreamChunkPayload } | { deliverTerminal: () => void }
 
 function branchKey(executionId: UniqueModelId, anchorMessageId?: string, attemptId?: number): string {
   // One model execution can roll into another assistant row during steer continuation.
@@ -49,7 +52,8 @@ function createBranch(executionId: UniqueModelId, anchorMessageId: string | unde
     anchorMessageId,
     stream: undefined as never,
     controller: null,
-    closed: false
+    closed: false,
+    openedParts: new Set()
   }
   branch.stream = new ReadableStream<UIMessageChunk>({
     start(controller) {
@@ -75,6 +79,8 @@ export class TopicStreamSubscription {
   #disposed = false
   #topicOpen = false
   #terminalAttemptWatermark: number | undefined
+  #pendingEvents: PendingEvent[] = []
+  #replayWindow: Record<number, { first: number; last: number }> = {}
 
   constructor(topicId: string) {
     this.#topicId = topicId
@@ -90,9 +96,7 @@ export class TopicStreamSubscription {
     anchorMessageId: string | undefined,
     attemptId: number
   ): ReadableStream<UIMessageChunk> {
-    // The branch controller is created synchronously inside `createBranch`,
-    // so chunks arriving before this call are already queued — late readers
-    // never lose replay/early chunks.
+    // 分支可早于读取者创建，便于在连接完成后按顺序交付回放和实时数据。
     const branch = this.#getOrCreateBranch(executionId, anchorMessageId, attemptId)
     if (!branch.closed) void this.#ensureAttached()
     return branch.stream
@@ -181,6 +185,7 @@ export class TopicStreamSubscription {
     this.#terminalListeners.clear()
     this.#branchRetirementListeners.clear()
     this.#topicStateListeners.clear()
+    this.#pendingEvents = []
     if (this.#attached) void ipcApi.request('ai.stream.detach', { topicId: this.#topicId }).catch(() => {})
     this.#attached = false
     this.#attachInFlight = null
@@ -229,7 +234,7 @@ export class TopicStreamSubscription {
     }
   }
 
-  #routeChunk(payload: StreamChunkPayload): void {
+  #routeChunk(payload: StreamChunkPayload, fromEarlyLive = false): void {
     if (payload.topicId !== this.#topicId) return
     const { executionId, attemptId } = payload
     if (!executionId || attemptId === undefined) {
@@ -242,7 +247,26 @@ export class TopicStreamSubscription {
     }
     if (this.#isBranchSettled(executionId, payload.anchorMessageId, attemptId)) return
     const branch = this.#getOrCreateBranch(executionId, payload.anchorMessageId, attemptId)
-    if (!branch.closed) branch.controller?.enqueue(payload.chunk)
+    if (branch.closed) return
+    const { chunk } = payload
+    if (chunk.type === 'text-start' || chunk.type === 'reasoning-start') {
+      branch.openedParts.add(`${chunk.type}:${chunk.id}`)
+    } else if (fromEarlyLive && (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta')) {
+      const type = chunk.type === 'text-delta' ? 'text-start' : 'reasoning-start'
+      const key = `${type}:${chunk.id}`
+      if (!branch.openedParts.has(key)) {
+        branch.openedParts.add(key)
+        branch.controller?.enqueue({ type, id: chunk.id })
+      }
+    }
+    branch.controller?.enqueue(chunk)
+  }
+
+  #routeLiveChunk(payload: StreamChunkPayload): void {
+    const { attemptId, sequence } = payload
+    const replayed = attemptId === undefined ? undefined : this.#replayWindow[attemptId]
+    if (replayed && sequence !== undefined && sequence <= replayed.last) return
+    this.#routeChunk(payload)
   }
 
   /** Mirror PersistenceListener's stored error part into the live branch before it closes. */
@@ -374,7 +398,7 @@ export class TopicStreamSubscription {
   #terminateBranches(branches: Branch[], terminal: ExecutionTerminal): void {
     for (const branch of branches) {
       const key = branchKey(branch.executionId, branch.anchorMessageId, branch.attemptId)
-      if (this.#branches.get(key) !== branch) continue
+      if (this.#branches.get(key) !== branch || this.#terminalByBranchKey.has(key)) continue
       this.#emitTerminal(branch.executionId, terminal, branch.anchorMessageId, branch.attemptId)
     }
   }
@@ -400,49 +424,108 @@ export class TopicStreamSubscription {
   #setupIpcListeners(): void {
     if (this.#ipcUnsubs.length > 0) return
     this.#ipcUnsubs.push(
-      ipcApi.on('ai.stream.chunk', (data) => this.#routeChunk(data)),
+      ipcApi.on('ai.stream.chunk', (data) => {
+        if (data.topicId !== this.#topicId) return
+        if (this.#attached) {
+          this.#routeLiveChunk(data)
+        } else {
+          const { executionId, anchorMessageId, attemptId } = data
+          if (executionId && attemptId !== undefined) this.#getOrCreateBranch(executionId, anchorMessageId, attemptId)
+          this.#pendingEvents.push({ chunk: data })
+        }
+      }),
       ipcApi.on('ai.stream.done', (data) => {
         if (data.topicId !== this.#topicId) return
-        const topicStateChanged = this.#updateTopicOpen(data.isTopicDone)
-        const terminal: ExecutionTerminal = {
-          ...(data.attemptId !== undefined ? { attemptId: data.attemptId } : {}),
-          isAbort: data.status === 'paused',
-          isError: false
-        }
-        this.#applyTerminal(
-          data.executionId,
-          terminal,
-          data.anchorMessageId,
-          data.attemptId,
-          data.isTopicDone ? data.topicAttemptWatermark : undefined
-        )
-        if (topicStateChanged) this.#notifyTopicStateChange()
+        this.#receiveTerminal(() => {
+          const topicStateChanged = this.#updateTopicOpen(data.isTopicDone)
+          const terminal: ExecutionTerminal = {
+            ...(data.attemptId !== undefined ? { attemptId: data.attemptId } : {}),
+            isAbort: data.status === 'paused',
+            isError: false
+          }
+          this.#applyTerminal(
+            data.executionId,
+            terminal,
+            data.anchorMessageId,
+            data.attemptId,
+            data.isTopicDone ? data.topicAttemptWatermark : undefined
+          )
+          if (topicStateChanged) this.#notifyTopicStateChange()
+        })
       }),
       ipcApi.on('ai.stream.error', (data) => {
         if (data.topicId !== this.#topicId) return
-        const topicStateChanged = this.#updateTopicOpen(data.isTopicDone)
-        this.#enqueueError(
-          data.error,
-          data.executionId,
-          data.anchorMessageId,
-          data.attemptId,
-          data.isTopicDone ? data.topicAttemptWatermark : undefined
-        )
-        const terminal: ExecutionTerminal = {
-          ...(data.attemptId !== undefined ? { attemptId: data.attemptId } : {}),
-          isAbort: false,
-          isError: true
-        }
-        this.#applyTerminal(
-          data.executionId,
-          terminal,
-          data.anchorMessageId,
-          data.attemptId,
-          data.isTopicDone ? data.topicAttemptWatermark : undefined
-        )
-        if (topicStateChanged) this.#notifyTopicStateChange()
+        this.#receiveTerminal(() => {
+          const topicStateChanged = this.#updateTopicOpen(data.isTopicDone)
+          this.#enqueueError(
+            data.error,
+            data.executionId,
+            data.anchorMessageId,
+            data.attemptId,
+            data.isTopicDone ? data.topicAttemptWatermark : undefined
+          )
+          const terminal: ExecutionTerminal = {
+            ...(data.attemptId !== undefined ? { attemptId: data.attemptId } : {}),
+            isAbort: false,
+            isError: true
+          }
+          this.#applyTerminal(
+            data.executionId,
+            terminal,
+            data.anchorMessageId,
+            data.attemptId,
+            data.isTopicDone ? data.topicAttemptWatermark : undefined
+          )
+          if (topicStateChanged) this.#notifyTopicStateChange()
+        })
       })
     )
+  }
+
+  #receiveTerminal(deliverTerminal: () => void): void {
+    if (this.#attachInFlight && !this.#attached) {
+      this.#pendingEvents.push({ deliverTerminal })
+    } else {
+      this.#drainPendingEvents()
+      deliverTerminal()
+    }
+  }
+
+  #readReplay(bufferedChunks: StreamChunkPayload[]): void {
+    const coverage = new Map<number, { first: number; last: number }>()
+    for (const event of this.#pendingEvents) {
+      if (!('chunk' in event)) continue
+      const { attemptId, firstSequence, sequence } = event.chunk
+      if (attemptId === undefined || sequence === undefined) continue
+      const first = firstSequence ?? sequence
+      const prior = coverage.get(attemptId)
+      coverage.set(attemptId, {
+        first: prior && first <= prior.last + 1 ? Math.min(prior.first, first) : first,
+        last: Math.max(prior?.last ?? sequence, sequence)
+      })
+    }
+
+    // 若实时数据覆盖整个回放区间，可保留其中尚未被主进程丢弃的较早内容。
+    const useLive = new Set<number>()
+    for (const [attemptId, range] of coverage) {
+      const window = this.#replayWindow[attemptId]
+      if (window && range.first <= window.first && range.last >= window.last) useLive.add(attemptId)
+    }
+    for (const payload of bufferedChunks) {
+      if (payload.attemptId === undefined || !useLive.has(payload.attemptId)) this.#routeChunk(payload)
+    }
+    this.#drainPendingEvents(useLive)
+  }
+
+  #drainPendingEvents(useLive?: ReadonlySet<number>): void {
+    const pending = this.#pendingEvents
+    this.#pendingEvents = []
+    for (const event of pending) {
+      if ('deliverTerminal' in event) event.deliverTerminal()
+      else if (event.chunk.attemptId !== undefined && useLive?.has(event.chunk.attemptId)) {
+        this.#routeChunk(event.chunk, true)
+      } else this.#routeLiveChunk(event.chunk)
+    }
   }
 
   async #ensureAttached(): Promise<void> {
@@ -457,9 +540,11 @@ export class TopicStreamSubscription {
         const res = await ipcApi.request('ai.stream.attach', { topicId: this.#topicId })
         if (this.#disposed) return
         this.#attached = true
+        if (res.status !== 'attached') this.#drainPendingEvents()
         switch (res.status) {
           case 'attached':
-            for (const payload of res.bufferedChunks) this.#routeChunk(payload)
+            this.#replayWindow = res.replayWindow
+            this.#readReplay(res.bufferedChunks)
             break
           case 'not-found':
           case 'done':
@@ -487,6 +572,7 @@ export class TopicStreamSubscription {
         // instead of hanging forever on a stream that never attached. Recovery
         // happens through a fresh subscription on the next mount.
         if (!this.#disposed) {
+          this.#drainPendingEvents()
           this.#terminateBranches(branchesAtAttach, { isAbort: false, isError: true })
           shouldReattach = this.hasAnyOpenBranch()
         }
@@ -503,5 +589,6 @@ export class TopicStreamSubscription {
     void ipcApi.request('ai.stream.detach', { topicId: this.#topicId }).catch(() => {})
     this.#attached = false
     this.#attachInFlight = null
+    this.#replayWindow = {}
   }
 }
