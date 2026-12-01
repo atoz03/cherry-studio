@@ -8,3 +8,7 @@ export async function createClaudeCodeRuntimeDriver(): Promise<AgentSessionRunti
 export function loadClaudeCodeSettingsBuilder() {
   return import('./settingsBuilder')
 }
+
+export function loadClaudeCodePromptPreview() {
+  return import('./promptPreview')
+}

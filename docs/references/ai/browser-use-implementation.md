@@ -1165,7 +1165,7 @@ Browser is a built-in capability for Agents and Assistants. The per-Agent group 
 `disabledTools` opt-out (`mcp__browser`); Assistants use `settings.enableBrowser` and own a browser per Topic.
 Both runtimes exclude legacy in-memory browser bindings, including when browser control is off.
 
-Browser settings owns one persistent grant, `app.browser.agent_control.enabled`, defaulting to on
+Browser settings owns one persistent grant, `app.browser.agent_control.enabled`, defaulting to off
 when unset. Existing saved choices are preserved.
 Once enabled, all declared browser tools run without per-action approval in Claude Code.
 The grant stays enabled across sessions until the user turns it off; there is no per-tool permission

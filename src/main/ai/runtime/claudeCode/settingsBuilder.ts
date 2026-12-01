@@ -19,6 +19,7 @@ import { agentService } from '@data/services/AgentService'
 import { loggerService } from '@logger'
 import { ensureAgentDataDirectory } from '@main/ai/agents/agentDataDirectory'
 import {
+  isAgentMemoryDisabled,
   resolveAgentCapabilities,
   resolveAutomationAccess,
   resolveMountedMcpServers
@@ -26,7 +27,8 @@ import {
 import { BUILTIN_AGENT_PLUGIN_NAME } from '@main/ai/agents/builtin/builtinAgentDefinition'
 import {
   getBuiltinAgentPluginDirectory,
-  loadBuiltinAgentDefinition
+  loadBuiltinAgentDefinition,
+  provisionBuiltinAgent
 } from '@main/ai/agents/builtin/BuiltinAgentProvisioner'
 import {
   type AgentNotificationContext,
@@ -35,7 +37,7 @@ import {
   resolveAgentNotificationContext,
   resolveLinkedNotifyChannel
 } from '@main/ai/runtime/agentMcpServers'
-import { buildAgentRuntimePrompt } from '@main/ai/runtime/agentPrompt'
+import { type AgentRuntimePrompt, buildAgentRuntimePrompt } from '@main/ai/runtime/agentPrompt'
 import {
   AgentSessionWorkspaceError,
   assertAgentSessionWorkspaceDirectory,
@@ -58,6 +60,7 @@ import { AGENT_RUNTIME_CAPABILITIES } from '@shared/ai/agentRuntimeCapabilities'
 import {
   KB_READ_TOOL_NAME,
   KB_SEARCH_TOOL_NAME,
+  REPORT_ARTIFACTS_TOOL_NAME,
   WEB_FETCH_TOOL_NAME,
   WEB_SEARCH_TOOL_NAME
 } from '@shared/ai/builtinTools'
@@ -621,6 +624,7 @@ async function buildToolPermissions(
     cwd,
     agentDataPath,
     builtinRole,
+    identityInjection: agentConfig?.identity_injection_enabled !== false,
     mountedServers,
     pluginDirectories,
     supportsImages
@@ -645,6 +649,40 @@ export async function buildSystemPrompt(
   /** Materialized effective language; when omitted the preference is read live. */
   effectiveLanguage?: string | null
 ): Promise<ClaudeCodeSettings['systemPrompt']> {
+  const builtinRole = agent.configuration?.builtin_role
+  if (builtinRole) await provisionBuiltinAgent(agentDataPath, builtinRole)
+  const prompt = await buildClaudeCodePrompt(
+    agent,
+    cwd,
+    agentDataPath,
+    knowledgeBaseIds,
+    disallowedTools,
+    effectiveLanguage
+  )
+
+  // Rebuilding and resuming must apply changed Cherry instructions without waiting for compaction.
+  if (prompt.base.kind === 'native') {
+    return { type: 'preset', preset: 'claude_code', append: prompt.append, snapshot: false }
+  }
+  return {
+    type: 'custom',
+    prompt: prompt.base.content ? `${prompt.base.content}\n\n${prompt.append}` : prompt.append,
+    snapshot: false
+  }
+}
+
+/**
+ * The Cherry-owned prompt of a Claude Code connection: blocks for tools the session cannot reach
+ * are left out. Read-only, so the Prompt Preview shares it without provisioning Agent files.
+ */
+export async function buildClaudeCodePrompt(
+  agent: AgentEntity,
+  cwd: string,
+  agentDataPath: string,
+  knowledgeBaseIds: readonly string[],
+  disallowedTools: readonly string[],
+  effectiveLanguage?: string | null
+): Promise<AgentRuntimePrompt> {
   const canReadAllKnowledgeBases = resolveAgentCapabilities(agent).allKnowledgeBases
   const unavailableTools = new Set(disallowedTools)
   const isLookupEnabled = (toolName: string) => !unavailableTools.has(toCherryBuiltinRuntimeName(toolName))
@@ -659,24 +697,16 @@ export async function buildSystemPrompt(
     `Current working directory: ${JSON.stringify(cwd)}`,
     'Use it as the default base for file operations and shell commands; resolve unspecified or relative paths against it.'
   ].join('\n')
-  const prompt = await buildAgentRuntimePrompt({
+  return buildAgentRuntimePrompt({
     workspacePath: cwd,
     agentDataPath,
     agent,
     citationsGuidance,
     customBaseContext,
-    effectiveLanguage
+    effectiveLanguage,
+    reportArtifacts: !isToolDisallowed(toCherryBuiltinRuntimeName(REPORT_ARTIFACTS_TOOL_NAME), disallowedTools),
+    memories: !isAgentMemoryDisabled(agent.disabledTools)
   })
-
-  // Rebuilding and resuming must apply changed Cherry instructions without waiting for compaction.
-  if (prompt.base.kind === 'native') {
-    return { type: 'preset', preset: 'claude_code', append: prompt.append, snapshot: false }
-  }
-  return {
-    type: 'custom',
-    prompt: prompt.base.content ? `${prompt.base.content}\n\n${prompt.append}` : prompt.append,
-    snapshot: false
-  }
 }
 
 /**
@@ -686,7 +716,7 @@ export async function buildSystemPrompt(
  * sensitive tools (mutating kb_manage, local-data-reading diagnose) are excluded from the SDK
  * pre-approval and routed through per-call approval via canUseTool.
  */
-function isToolDisallowed(toolName: string, disallowedTools: readonly string[]): boolean {
+export function isToolDisallowed(toolName: string, disallowedTools: readonly string[]): boolean {
   if (disallowedTools.includes(toolName)) return true
   if (!toolName.startsWith('mcp__')) return false
 

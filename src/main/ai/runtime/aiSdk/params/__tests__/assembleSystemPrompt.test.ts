@@ -8,7 +8,14 @@ vi.mock('@main/utils/prompt', () => ({
   replacePromptVariables: vi.fn(async (input: string) => input.replace('{{date}}', '2026-04-20'))
 }))
 
-import { assembleSystemPrompt } from '../assembleSystemPrompt'
+import { joinPromptSections } from '../../../promptSections'
+import { type AssembleSystemPromptInput, assembleSystemPromptSections } from '../assembleSystemPrompt'
+
+/** The system text a request sends: the joined sections, or none at all. */
+async function assembleSystemPrompt(input: AssembleSystemPromptInput): Promise<string | undefined> {
+  const sections = await assembleSystemPromptSections(input)
+  return sections.length > 0 ? joinPromptSections(sections) : undefined
+}
 
 function makeAssistant(overrides: Partial<Assistant> = {}): Assistant {
   return {
@@ -179,6 +186,57 @@ describe('assembleSystemPrompt', () => {
     expect(out).toContain('<current-date>2026-08-20</current-date>')
     expect(out).toContain('this month')
     expect(out).toContain('Do not substitute dates remembered from training')
+  })
+
+  it('drops only the citations block when the user turns citations off', async () => {
+    const input = {
+      assistant: makeAssistant({ prompt: 'base' }),
+      model,
+      tools: { web_search: {} } as unknown as ToolSet,
+      hasCitableTools: true,
+      webSearchEnabled: true,
+      now: new Date(2026, 7, 20)
+    }
+
+    const out = await assembleSystemPrompt({ ...input, promptSettings: { citations: false, currentDate: true } })
+
+    expect(out).not.toContain('<citations>')
+    expect(out).toContain('<current-date>2026-08-20</current-date>')
+  })
+
+  it('drops only the current-date block when the user turns it off', async () => {
+    const out = await assembleSystemPrompt({
+      assistant: makeAssistant({ prompt: 'base' }),
+      model,
+      tools: { web_search: {} } as unknown as ToolSet,
+      hasCitableTools: true,
+      webSearchEnabled: true,
+      now: new Date(2026, 7, 20),
+      promptSettings: { citations: true, currentDate: false }
+    })
+
+    expect(out).toContain('<citations>')
+    expect(out).not.toContain('<current-date>')
+    expect(out).not.toContain('2026-08-20')
+  })
+
+  it('labels each block so the preview names what the request sends', async () => {
+    const sections = await assembleSystemPromptSections({
+      assistant: makeAssistant({ prompt: 'base' }),
+      model,
+      tools: { tool_search: {}, web_search: {} } as unknown as ToolSet,
+      hasCitableTools: true,
+      webSearchEnabled: true,
+      mcpInstructions: '## MCP server guidance'
+    })
+
+    expect(sections.map((section) => section.id)).toEqual([
+      'assistant_prompt',
+      'deferred_tools',
+      'citations',
+      'current_date',
+      'mcp_instructions'
+    ])
   })
 
   it('does not add volatile date context when web search is unavailable', async () => {

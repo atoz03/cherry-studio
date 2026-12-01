@@ -166,6 +166,7 @@ describe('bashOutcomeHook', () => {
       cwd: '/ws',
       agentDataPath: '/data',
       builtinRole: undefined,
+      identityInjection: true,
       mountedServers: new Set(),
       pluginDirectories: new Map(),
       supportsImages: false

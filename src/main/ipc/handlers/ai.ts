@@ -168,6 +168,12 @@ export const aiHandlers: IpcHandlersFor<typeof aiRequestSchemas> = {
   'ai.tool.respond_approval': (payload, { senderId }) =>
     application.get('AiService').respondToolApproval(payload, senderWebContents(senderId)),
 
+  // Loaded on first use: the preview pulls in both prompt builders.
+  'ai.prompt.preview': async (request) => {
+    const { previewPrompt } = await import('@main/ai/runtime/promptPreview')
+    return previewPrompt(request)
+  },
+
   // ── Agent creation + session warm-connection lifecycle. ──
   'ai.agent.create': createAgent,
   'ai.agent.restore': async ({ agentId }) => {

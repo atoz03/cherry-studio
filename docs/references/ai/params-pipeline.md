@@ -126,7 +126,9 @@ buildAgentParams(input)
   ├─ resolveRequestedMaxOutputTokens → raw output limit before reasoning adjustment
   ├─ resolveReasoningInvocation → reasoning wire + explicit thinking budget
   ├─ collectFromFeatures      → plugins + hookParts
-  ├─ assembleSystemPrompt     → assistant prompt + deferred-tools header
+  ├─ assembleSystemPrompt     → labeled sections: assistant prompt, skills,
+  │                             deferred-tools header, then citations, current
+  │                             date and MCP instructions as promptSettings allow
   └─ buildAgentOptions        → standard params + providerOptions + call overrides
                                 + reasoning-adjusted output limit
                                 + sampling filtering across all parameter surfaces

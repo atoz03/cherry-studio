@@ -3,6 +3,7 @@ import * as z from 'zod'
 
 import { imageParamsSchema } from '@cherrystudio/provider-registry'
 import type { ClaudeCodeBinaryStatus } from '@shared/ai/claudeCodeBinary'
+import type { PromptPreview, PromptPreviewRequest } from '@shared/ai/promptPreview'
 import type {
   AiStreamAttachResponse,
   AiStreamOpenResponse,
@@ -54,8 +55,8 @@ import { defineRoute } from '../define'
  * Routes are namespaced `ai.<subdomain>[.<resource>].<verb>` — the subtree groups by
  * domain, not by owning service: `text` / `embedding` / `image` (one-shot calls by
  * output modality), `provider.model` (catalog + probe), `stream` (chat link and its
- * events), `tool` (deferred results, approvals), `agent.session` / `agent.task`,
- * and `topic` (auto-naming events).
+ * events), `tool` (deferred results, approvals), `prompt` (preview), `agent.session` /
+ * `agent.task`, and `topic` (auto-naming events).
  *
  * Inputs mirror the **wire shape** the renderer actually sends, i.e. the
  * clone-safe subset of the in-process request types: the in-process-only
@@ -327,6 +328,16 @@ export const aiRequestSchemas = {
       anchorId: z.string().optional()
     }) satisfies z.ZodType<AiToolApprovalRespondRequest>,
     output: z.object({ ok: z.boolean() })
+  }),
+
+  // ── Prompt Preview: the system-prompt sections and tools a topic's or Agent session's next turn
+  // carries, assembled without calling a model.
+  'ai.prompt.preview': defineRoute({
+    input: z.union([
+      z.strictObject({ topicId: z.string().min(1) }),
+      z.strictObject({ sessionId: z.string().min(1) })
+    ]) satisfies z.ZodType<PromptPreviewRequest>,
+    output: z.custom<PromptPreview>()
   }),
 
   // ── Agent session warm-connection lifecycle ──

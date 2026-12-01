@@ -1,7 +1,8 @@
 /**
  * The `cherry-tools` MCP server (injected into every Claude Code session by buildMcpServers)
- * exposes `report_artifacts`. buildSystemPrompt MUST append REPORT_ARTIFACTS_PROMPT so the model
- * is told to call that tool at task completion — otherwise it is a dangling, never-invoked tool.
+ * exposes `report_artifacts`. While the tool is enabled, buildSystemPrompt MUST append
+ * REPORT_ARTIFACTS_PROMPT so the model is told to call it at task completion — otherwise it is a
+ * dangling, never-invoked tool. A user who turns the tool off drops the guidance with it.
  */
 
 import type * as NodeFs from 'node:fs'
@@ -34,7 +35,10 @@ const {
   mockProvisionBuiltinAgent: vi.fn(),
   mockBuildMemoriesSection: vi.fn(),
   mockGetAppLanguage: vi.fn(() => 'en-US'),
-  mockBuildPrompt: vi.fn().mockResolvedValue({ base: { kind: 'native' }, context: 'SOUL_PROMPT' }),
+  mockBuildPrompt: vi.fn().mockResolvedValue({
+    base: { kind: 'native' },
+    sections: [{ id: 'memories', label: 'Memories', text: 'SOUL_PROMPT' }]
+  }),
   mockReplacePromptVariables: vi.fn(async (prompt: string) => prompt)
 }))
 
@@ -94,6 +98,7 @@ vi.mock('@main/utils/prompt', () => ({
 }))
 
 const { buildSystemPrompt } = await import('../settingsBuilder')
+const { previewClaudeCodeSessionPrompt } = await import('../promptPreview')
 
 const ARTIFACTS_MARKER = '## Reporting deliverables'
 const WORKSPACE_MARKER = '## Current Workspace'
@@ -105,7 +110,10 @@ beforeEach(() => {
   mockLoadBuiltinAgentDefinition.mockReset()
   mockProvisionBuiltinAgent.mockReset()
   mockBuildMemoriesSection.mockReset().mockResolvedValue(undefined)
-  mockBuildPrompt.mockReset().mockResolvedValue({ base: { kind: 'native' }, context: 'SOUL_PROMPT' })
+  mockBuildPrompt.mockReset().mockResolvedValue({
+    base: { kind: 'native' },
+    sections: [{ id: 'memories', label: 'Memories', text: 'SOUL_PROMPT' }]
+  })
   mockReplacePromptVariables.mockReset().mockImplementation(async (prompt: string) => prompt)
   mockGetAppLanguage.mockReturnValue('en-US')
 })
@@ -165,7 +173,7 @@ describe('buildSystemPrompt — current workspace', () => {
     const agent = makeAgent()
     mockBuildPrompt.mockResolvedValue({
       base: { kind: 'custom', content: 'CUSTOM SYSTEM PROMPT' },
-      context: 'SOUL_PROMPT'
+      sections: [{ id: 'memories', label: 'Memories', text: 'SOUL_PROMPT' }]
     })
 
     const first = await buildSystemPrompt(agent, '/workspace/project-a')
@@ -180,7 +188,7 @@ describe('buildSystemPrompt — current workspace', () => {
   it('replaces only the Claude Code base with system.md and retains Cherry context', async () => {
     mockBuildPrompt.mockResolvedValueOnce({
       base: { kind: 'custom', content: 'CUSTOM SYSTEM PROMPT' },
-      context: 'SOUL_PROMPT'
+      sections: [{ id: 'memories', label: 'Memories', text: 'SOUL_PROMPT' }]
     })
 
     const result = await buildSystemPrompt(makeAgent({ instructions: 'Agent instructions.' }), '/tmp/cwd')
@@ -195,7 +203,10 @@ describe('buildSystemPrompt — current workspace', () => {
   })
 
   it('treats an empty system.md as a custom base and still retains Cherry context', async () => {
-    mockBuildPrompt.mockResolvedValueOnce({ base: { kind: 'custom', content: '' }, context: 'SOUL_PROMPT' })
+    mockBuildPrompt.mockResolvedValueOnce({
+      base: { kind: 'custom', content: '' },
+      sections: [{ id: 'memories', label: 'Memories', text: 'SOUL_PROMPT' }]
+    })
 
     const result = await buildSystemPrompt(makeAgent({ instructions: 'Agent instructions.' }), '/tmp/cwd')
 
@@ -213,7 +224,13 @@ describe('buildSystemPrompt — Agent System Prompt authority', () => {
     async ({ instructions }) => {
       mockBuildPrompt.mockResolvedValueOnce({
         base: { kind: 'native' },
-        context: '## Memories\n\n<soul>\nSOUL_ROLE: You are the friendly historian.\n</soul>'
+        sections: [
+          {
+            id: 'memories',
+            label: 'Memories',
+            text: '## Memories\n\n<soul>\nSOUL_ROLE: You are the friendly historian.\n</soul>'
+          }
+        ]
       })
 
       const text = promptText(await buildSystemPrompt(makeAgent({ instructions }), '/tmp/cwd'))
@@ -228,7 +245,13 @@ describe('buildSystemPrompt — Agent System Prompt authority', () => {
   it('declares agent instructions above workspace instructions and persona while preserving every source', async () => {
     mockBuildPrompt.mockResolvedValueOnce({
       base: { kind: 'custom', content: 'WORKSPACE_ROLE: You are the workspace reviewer.' },
-      context: '## Memories\n\n<soul>\nSOUL_ROLE: You are the friendly historian.\n</soul>'
+      sections: [
+        {
+          id: 'memories',
+          label: 'Memories',
+          text: '## Memories\n\n<soul>\nSOUL_ROLE: You are the friendly historian.\n</soul>'
+        }
+      ]
     })
 
     const text = promptText(
@@ -291,6 +314,43 @@ describe('buildSystemPrompt — report_artifacts prompt', () => {
     const result = await buildSystemPrompt(agent, '/tmp/cwd')
     expect(promptText(result)).toContain(ARTIFACTS_MARKER)
   })
+
+  it('drops the guidance when the user turns report_artifacts off', async () => {
+    const agent = makeAgent({ disabledTools: ['mcp__cherry-tools__report_artifacts'] })
+
+    const text = promptText(await buildSystemPrompt(agent, '/tmp/cwd'))
+
+    expect(text).not.toContain(ARTIFACTS_MARKER)
+    expect(text).not.toContain('report_artifacts')
+    expect(text).toContain('SOUL_PROMPT')
+  })
+})
+
+describe('buildSystemPrompt — memory tool gating', () => {
+  it('sends the Memories rules, with their local paths, only while the memory tool is mounted', async () => {
+    const parts = {
+      base: { kind: 'native' },
+      sections: [
+        { id: 'bootstrap', label: 'Bootstrap mode', text: 'BOOTSTRAP_GUIDANCE' },
+        { id: 'memories', label: 'Memories', text: 'MEMORY_RULES /data/Agents/agent-1/SOUL.md' }
+      ]
+    }
+    mockBuildPrompt.mockResolvedValue(parts)
+
+    const on = promptText(await buildSystemPrompt(makeAgent(), '/tmp/cwd', '/data/Agents/agent-1'))
+    const off = promptText(
+      await buildSystemPrompt(
+        makeAgent({ disabledTools: ['mcp__agent-memory__memory'] }),
+        '/tmp/cwd',
+        '/data/Agents/agent-1'
+      )
+    )
+
+    expect(on).toContain('MEMORY_RULES')
+    expect(off).not.toContain('MEMORY_RULES')
+    expect(off).not.toContain('/data/Agents/agent-1/SOUL.md')
+    expect(off).toContain('BOOTSTRAP_GUIDANCE')
+  })
 })
 
 describe('buildSystemPrompt — cache-stable segment order', () => {
@@ -298,7 +358,7 @@ describe('buildSystemPrompt — cache-stable segment order', () => {
     mockApplicationGet.mockReturnValue({ get: vi.fn(() => 'English') })
     mockBuildPrompt.mockResolvedValueOnce({
       base: { kind: 'native' },
-      context: 'PERSONA_AND_MEMORY_CONTEXT'
+      sections: [{ id: 'memories', label: 'Memories', text: 'PERSONA_AND_MEMORY_CONTEXT' }]
     })
 
     const text = promptText(
@@ -471,6 +531,21 @@ describe('buildSystemPrompt — builtin Cherry Assistant definition', () => {
     expect(mockLoadBuiltinAgentDefinition).not.toHaveBeenCalled()
   })
 
+  it('sends no bundled or fallback role once the user opts out of bundled instructions', async () => {
+    mockLoadBuiltinAgentDefinition.mockReturnValue({ instructions: 'Bundled instructions' })
+    const agent = makeAgent({
+      instructions: '',
+      configuration: { builtin_role: 'assistant', bundled_instructions_enabled: false } as never
+    })
+
+    const text = promptText(await buildSystemPrompt(agent, '/tmp/cwd'))
+
+    expect(text).not.toContain('Bundled instructions')
+    expect(text).not.toContain('<agent_instructions>')
+    expect(text).not.toContain('built-in general-purpose Agent and onboarding guide')
+    expect(mockLoadBuiltinAgentDefinition).not.toHaveBeenCalled()
+  })
+
   it('uses a minimal role fallback when the bundled template is missing and DB instructions are empty', async () => {
     mockLoadBuiltinAgentDefinition.mockReturnValue(undefined)
     const agent = makeAgent({ instructions: '', configuration: { builtin_role: 'assistant' } as never })
@@ -485,12 +560,87 @@ describe('buildSystemPrompt — builtin Cherry Assistant definition', () => {
     mockLoadBuiltinAgentDefinition.mockReturnValue({ instructions: role })
     mockBuildPrompt.mockResolvedValue({
       base: { kind: 'native' },
-      context: '## Personality\n\nFriendly and concise.'
+      sections: [{ id: 'memories', label: 'Memories', text: '## Personality\n\nFriendly and concise.' }]
     })
     const agent = makeAgent({ instructions: '', configuration: { builtin_role: 'assistant' } as never })
 
     const result = await buildSystemPrompt(agent, '/tmp/cwd')
 
     expect(promptText(result).split(role)).toHaveLength(2)
+  })
+})
+
+describe('Prompt Preview of a Claude Code session', () => {
+  const session = { id: 'session-1', agentId: 'agent-1', workspace: { path: '/tmp/cwd' } } as never
+  const agentDataPath = '/tmp/managed-workspaces/agent-1'
+
+  function usePreferences(values: Record<string, unknown>) {
+    mockApplicationGet.mockReturnValue({ get: vi.fn((key: string) => values[key]) })
+  }
+
+  it('shows exactly the text the connection appends, then the identity snapshot its hooks send', async () => {
+    mockBuildMemoriesSection.mockResolvedValue('<agent_identity>IDENTITY</agent_identity>')
+    const agent = makeAgent({ instructions: 'Do the task.' })
+
+    const preview = await previewClaudeCodeSessionPrompt(session, agent)
+    const appended = promptText(await buildSystemPrompt(agent, '/tmp/cwd', agentDataPath))
+
+    const cherrySections = preview.sections.filter((section) => section.id !== 'identity_snapshot')
+    expect(cherrySections.map((section) => section.text).join('\n\n')).toBe(appended)
+    expect(preview.sections.at(-1)).toMatchObject({
+      id: 'identity_snapshot',
+      text: '<agent_identity>IDENTITY</agent_identity>'
+    })
+    expect(preview.totalChars).toBe(preview.sections.reduce((sum, section) => sum + section.text.length, 0))
+    expect(preview.notes).toEqual(['claude_code_runtime'])
+    expect(preview.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['Bash', 'mcp__cherry-tools__report_artifacts', 'mcp__agent-memory__memory'])
+    )
+  })
+
+  it('leaves out every block and tool the Agent turned off', async () => {
+    const agent = makeAgent({
+      configuration: { identity_injection_enabled: false },
+      disabledTools: ['mcp__cherry-tools__report_artifacts', 'mcp__agent-memory__memory', 'Bash']
+    })
+
+    const preview = await previewClaudeCodeSessionPrompt(session, agent)
+
+    const ids = preview.sections.map((section) => section.id)
+    expect(ids).not.toContain('report_artifacts')
+    expect(ids).not.toContain('memories')
+    expect(ids).not.toContain('identity_snapshot')
+    expect(mockBuildMemoriesSection).not.toHaveBeenCalled()
+    const tools = preview.tools.map((tool) => tool.name)
+    expect(tools).not.toContain('mcp__cherry-tools__report_artifacts')
+    expect(tools).not.toContain('mcp__agent-memory__memory')
+    expect(tools).not.toContain('Bash')
+  })
+
+  it('lists automation tools only while browser control is on, and kb tools only with a knowledge scope', async () => {
+    usePreferences({ 'app.browser.agent_control.enabled': false })
+    const off = (await previewClaudeCodeSessionPrompt(session, makeAgent())).tools.map((tool) => tool.name)
+    usePreferences({ 'app.browser.agent_control.enabled': true })
+    const on = (await previewClaudeCodeSessionPrompt(session, makeAgent())).tools.map((tool) => tool.name)
+    const scoped = (await previewClaudeCodeSessionPrompt(session, makeAgent({ knowledgeBaseIds: ['kb-1'] }))).tools
+
+    expect(off.some((name) => name.startsWith('mcp__automation__'))).toBe(false)
+    expect(on).toEqual(expect.arrayContaining(['mcp__automation__js', 'mcp__automation__reset']))
+    expect(off).not.toContain('mcp__cherry-tools__kb_search')
+    expect(scoped.map((tool) => tool.name)).toContain('mcp__cherry-tools__kb_search')
+  })
+
+  it('shows a workspace system.md as the base and never provisions Agent files', async () => {
+    mockBuildPrompt.mockResolvedValue({
+      base: { kind: 'custom', content: 'WORKSPACE_SYSTEM_MD' },
+      sections: [{ id: 'memories', label: 'Memories', text: 'SOUL_PROMPT' }]
+    })
+    const agent = makeAgent({ configuration: { builtin_role: 'assistant' } as never })
+
+    const preview = await previewClaudeCodeSessionPrompt(session, agent)
+
+    expect(preview.sections[0]).toMatchObject({ id: 'workspace_system_prompt', text: 'WORKSPACE_SYSTEM_MD' })
+    expect(preview.sections.map((section) => section.id)).toContain('workspace')
+    expect(mockProvisionBuiltinAgent).not.toHaveBeenCalled()
   })
 })

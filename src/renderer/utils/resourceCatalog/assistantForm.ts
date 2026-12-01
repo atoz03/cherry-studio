@@ -2,6 +2,7 @@ import type { UpdateAssistantDto } from '@shared/data/api/schemas/assistants'
 import type { Assistant, AssistantSettings } from '@shared/data/types/assistant'
 import { AssistantSettingsSchema, DEFAULT_ASSISTANT_SETTINGS, McpModeSchema } from '@shared/data/types/assistant'
 import { DEFAULT_CONTEXT_SETTINGS } from '@shared/data/types/contextSettings'
+import { DEFAULT_PROMPT_SETTINGS } from '@shared/data/types/promptSettings'
 
 // ---------------------------------------------------------------------------
 // Form state
@@ -65,6 +66,12 @@ export interface AssistantFormState {
   contextCompressThresholdPercent: number | null
   /** null = no explicit pick (follow the global / current model). */
   contextCompressModelId: string | null
+  // built-in prompts override; off = every toggle follows its global preference
+  promptOverrideEnabled: boolean
+  promptCitations: boolean
+  promptCurrentDate: boolean
+  promptMcpInstructions: boolean
+  promptFsRead: boolean
   // relations
   groupId: string | null
   knowledgeBaseIds: string[]
@@ -76,6 +83,7 @@ export function initialAssistantFormState(assistant: Assistant): AssistantFormSt
   const mcpMode = McpModeSchema.safeParse(settings.mcpMode)
   const maxTokens = AssistantSettingsSchema.shape.maxTokens.safeParse(settings.maxTokens)
   const ctx = settings.contextSettings
+  const promptSettings = settings.promptSettings
   return {
     name: assistant.name,
     emoji: assistant.emoji,
@@ -102,6 +110,11 @@ export function initialAssistantFormState(assistant: Assistant): AssistantFormSt
     contextMaxMessages: ctx?.maxMessages ?? null,
     contextCompressThresholdPercent: ctx?.compress?.thresholdPercent ?? null,
     contextCompressModelId: ctx?.compress?.modelId ?? null,
+    promptOverrideEnabled: promptSettings != null,
+    promptCitations: promptSettings?.citations ?? DEFAULT_PROMPT_SETTINGS.citations,
+    promptCurrentDate: promptSettings?.currentDate ?? DEFAULT_PROMPT_SETTINGS.currentDate,
+    promptMcpInstructions: promptSettings?.mcpInstructions ?? DEFAULT_PROMPT_SETTINGS.mcpInstructions,
+    promptFsRead: promptSettings?.fsRead ?? DEFAULT_PROMPT_SETTINGS.fsRead,
     groupId: assistant.groupId,
     knowledgeBaseIds: assistant.knowledgeBaseIds ?? [],
     mcpServerIds: assistant.mcpServerIds ?? []
@@ -159,6 +172,13 @@ export function diffAssistantUpdate(
         baseline.contextTruncateThreshold !== form.contextTruncateThreshold ||
         baseline.contextCompressThresholdPercent !== form.contextCompressThresholdPercent ||
         baseline.contextCompressModelId !== form.contextCompressModelId))
+  const promptSettingsChanged =
+    baseline.promptOverrideEnabled !== form.promptOverrideEnabled ||
+    (form.promptOverrideEnabled &&
+      (baseline.promptCitations !== form.promptCitations ||
+        baseline.promptCurrentDate !== form.promptCurrentDate ||
+        baseline.promptMcpInstructions !== form.promptMcpInstructions ||
+        baseline.promptFsRead !== form.promptFsRead))
 
   const settings: NonNullable<UpdateAssistantDto['settings']> = {
     ...(baseline.temperature !== form.temperature ? { temperature: form.temperature } : {}),
@@ -193,6 +213,19 @@ export function diffAssistantUpdate(
             : form.contextMaxMessages !== null
               ? { maxMessages: form.contextMaxMessages }
               : null
+        }
+      : {}),
+    ...(promptSettingsChanged
+      ? {
+          // null clears the override, so every toggle follows its global again.
+          promptSettings: form.promptOverrideEnabled
+            ? {
+                citations: form.promptCitations,
+                currentDate: form.promptCurrentDate,
+                mcpInstructions: form.promptMcpInstructions,
+                fsRead: form.promptFsRead
+              }
+            : null
         }
       : {})
   }

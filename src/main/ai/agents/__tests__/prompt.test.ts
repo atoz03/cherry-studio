@@ -19,6 +19,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises'
 
 import { MockMainCacheServiceUtils } from '@test-mocks/main/CacheService'
 
+import { joinPromptSections } from '@main/ai/runtime/promptSections'
 import type { AgentConfiguration } from '@shared/data/types/agent'
 
 import { PromptBuilder } from '../prompt'
@@ -102,6 +103,12 @@ function setupFiles(files: Record<string, string>) {
   })
 }
 
+/** `buildPromptParts` plus the text its sections send. */
+async function buildContextParts(builder: PromptBuilder, ...args: Parameters<PromptBuilder['buildPromptParts']>) {
+  const parts = await builder.buildPromptParts(...args)
+  return { ...parts, context: joinPromptSections(parts.sections) }
+}
+
 describe('PromptBuilder', () => {
   let builder: PromptBuilder
 
@@ -114,7 +121,7 @@ describe('PromptBuilder', () => {
   it('uses the SDK preset base when no workspace files exist', async () => {
     setupFiles({})
 
-    const { base, context: result } = await builder.buildPromptParts(posix('/workspace'))
+    const { base, context: result } = await buildContextParts(builder, posix('/workspace'))
 
     expect(base).toEqual({ kind: 'native' })
     expect(result).toContain('## Memories')
@@ -126,7 +133,7 @@ describe('PromptBuilder', () => {
       [posix('/workspace/system.md')]: 'You are CustomBot, a specialized assistant.'
     })
 
-    const { base, context: result } = await builder.buildPromptParts(posix('/workspace'))
+    const { base, context: result } = await buildContextParts(builder, posix('/workspace'))
 
     expect(base).toEqual({ kind: 'custom', content: 'You are CustomBot, a specialized assistant.' })
     expect(result).not.toContain('You are CustomBot')
@@ -136,7 +143,7 @@ describe('PromptBuilder', () => {
   it('treats an empty system.md as an explicit custom base while retaining Cherry context', async () => {
     setupFiles({ [posix('/workspace/system.md')]: '' })
 
-    const { base, context } = await builder.buildPromptParts(posix('/workspace'))
+    const { base, context } = await buildContextParts(builder, posix('/workspace'))
 
     expect(base).toEqual({ kind: 'custom', content: '' })
     expect(context).toContain('## Memories')
@@ -171,7 +178,7 @@ describe('PromptBuilder', () => {
       [posix('/workspace/soul.md')]: 'Warm but direct. Lead with answers.'
     })
 
-    const { context } = await builder.buildPromptParts(posix('/workspace'))
+    const { context } = await buildContextParts(builder, posix('/workspace'))
     const result = context + '\n' + (await builder.buildMemoriesSection(posix('/workspace')))
 
     expect(result).toContain('## Memories')
@@ -201,7 +208,7 @@ Always cite primary sources.`
       [posix('/workspace/user.md')]: 'Name: V\nTimezone: UTC+8'
     })
 
-    const { context } = await builder.buildPromptParts(posix('/workspace'))
+    const { context } = await buildContextParts(builder, posix('/workspace'))
     const result = context + '\n' + (await builder.buildMemoriesSection(posix('/workspace')))
 
     expect(result).toContain('<user>')
@@ -214,7 +221,7 @@ Always cite primary sources.`
       [posix('/workspace/memory/FACT.md')]: '# Active Projects\n\n- Cherry Studio'
     })
 
-    const { context } = await builder.buildPromptParts(posix('/workspace'))
+    const { context } = await buildContextParts(builder, posix('/workspace'))
     const result = context + '\n' + (await builder.buildMemoriesSection(posix('/workspace')))
 
     expect(result).toContain('<facts>')
@@ -244,7 +251,7 @@ Always cite primary sources.`
       [posix('/workspace/soul.md')]: 'Sharp and efficient.'
     })
 
-    const { base, context } = await builder.buildPromptParts(posix('/workspace'))
+    const { base, context } = await buildContextParts(builder, posix('/workspace'))
     const result = context + '\n' + (await builder.buildMemoriesSection(posix('/workspace')))
 
     expect(base).toEqual({ kind: 'custom', content: 'You are CustomBot.' })
@@ -260,7 +267,8 @@ Always cite primary sources.`
       [posix('/agent-data/memory/FACT.md')]: 'Persistent agent fact.'
     })
 
-    const { base, context } = await builder.buildPromptParts(
+    const { base, context } = await buildContextParts(
+      builder,
       posix('/workspace'),
       undefined,
       false,
@@ -280,7 +288,8 @@ Always cite primary sources.`
   it('always identifies the agent data directory when identity files are empty and bootstrap is skipped', async () => {
     setupFiles({})
 
-    const { context: result } = await builder.buildPromptParts(
+    const { context: result } = await buildContextParts(
+      builder,
       posix('/workspace'),
       { ...baseConfig, bootstrap_completed: true },
       true,
@@ -309,7 +318,7 @@ Always cite primary sources.`
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
     })
 
-    const { context } = await builder.buildPromptParts(posix('/workspace'))
+    const { context } = await buildContextParts(builder, posix('/workspace'))
     const result = context + '\n' + (await builder.buildMemoriesSection(posix('/workspace')))
 
     expect(result).not.toContain('must not be read')
@@ -323,7 +332,7 @@ Always cite primary sources.`
       [posix('/workspace/memory/fact.md')]: 'Lowercase facts'
     })
 
-    const { context } = await builder.buildPromptParts(posix('/workspace'))
+    const { context } = await buildContextParts(builder, posix('/workspace'))
     const result = context + '\n' + (await builder.buildMemoriesSection(posix('/workspace')))
 
     expect(result).toContain('<soul>')
@@ -345,7 +354,7 @@ Always cite primary sources.`
     it('injects bootstrap instructions when no config is provided and SOUL.md is empty', async () => {
       setupFiles({})
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'))
+      const { context: result } = await buildContextParts(builder, posix('/workspace'))
 
       expect(result).toContain('## Bootstrap Mode')
     })
@@ -353,7 +362,7 @@ Always cite primary sources.`
     it('injects bootstrap instructions when bootstrap_completed is false', async () => {
       setupFiles({})
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'), {
+      const { context: result } = await buildContextParts(builder, posix('/workspace'), {
         ...baseConfig,
         bootstrap_completed: false
       })
@@ -367,7 +376,8 @@ Always cite primary sources.`
           'I am a warm, direct assistant who gives concise answers and adapts to the user’s communication style.'
       })
 
-      const { context: result } = await builder.buildPromptParts(
+      const { context: result } = await buildContextParts(
+        builder,
         posix('/workspace'),
         { ...baseConfig, bootstrap_completed: false },
         true
@@ -379,7 +389,7 @@ Always cite primary sources.`
     it('skips bootstrap when bootstrap_completed is true', async () => {
       setupFiles({})
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'), {
+      const { context: result } = await buildContextParts(builder, posix('/workspace'), {
         ...baseConfig,
         bootstrap_completed: true
       })
@@ -390,7 +400,7 @@ Always cite primary sources.`
     it('onboards a configured role when its persona has not been established', async () => {
       setupFiles({})
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'), baseConfig, true)
+      const { context: result } = await buildContextParts(builder, posix('/workspace'), baseConfig, true)
 
       expect(result).toContain('## Bootstrap Mode')
     })
@@ -402,7 +412,7 @@ Always cite primary sources.`
         [posix('/workspace/SOUL.md')]: `# Soul\n\n> Template header\n\n${realContent}`
       })
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'))
+      const { context: result } = await buildContextParts(builder, posix('/workspace'))
 
       expect(result).not.toContain('## Bootstrap Mode')
     })
@@ -413,7 +423,7 @@ Always cite primary sources.`
           '# Soul\n\n> This file defines who you are. Update it as your personality evolves.\n\n## Personality\n\n\n## Tone\n\n'
       })
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'))
+      const { context: result } = await buildContextParts(builder, posix('/workspace'))
 
       expect(result).toContain('## Bootstrap Mode')
     })
@@ -424,11 +434,29 @@ Always cite primary sources.`
         [posix('/workspace/user.md')]: 'Name: V'
       })
 
-      const { context: result } = await builder.buildPromptParts(posix('/workspace'))
+      const { context: result } = await buildContextParts(builder, posix('/workspace'))
 
       expect(result).toContain('## Bootstrap Mode')
       expect(result).toContain('## Memories')
       expect(await builder.buildMemoriesSection(posix('/workspace'))).toContain('<user>')
+    })
+  })
+
+  describe('identity snapshot toggle', () => {
+    it('tells the model about the <agent_identity> snapshot only while the hooks deliver it', async () => {
+      setupFiles({})
+
+      const delivered = await buildContextParts(builder, posix('/workspace'), baseConfig)
+      const off = await buildContextParts(builder, posix('/workspace'), {
+        ...baseConfig,
+        identity_injection_enabled: false
+      })
+
+      expect(delivered.context).toContain('<agent_identity>')
+      expect(off.context).toContain('## Memories')
+      expect(off.context).not.toContain('<agent_identity>')
+      expect(off.context).not.toContain('identity snapshot')
+      expect(off.context).toContain('Read `SOUL.md` and `USER.md` directly')
     })
   })
 

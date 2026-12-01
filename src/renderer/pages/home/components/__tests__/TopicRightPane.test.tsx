@@ -11,6 +11,7 @@ import { TopicRightPane } from '../TopicRightPane'
 
 const useCommandHandlerMock = vi.hoisted(() => vi.fn())
 const topicBranchPanelModuleState = vi.hoisted(() => ({ importCount: 0 }))
+const promptPreviewModuleState = vi.hoisted(() => ({ importCount: 0 }))
 
 vi.mock('@renderer/hooks/command', () => ({
   useCommandHandler: useCommandHandlerMock
@@ -88,6 +89,15 @@ vi.mock('@renderer/components/chat/trace/TracePane', () => ({
   TracePane: ({ payload }: { payload: { topicId: string; traceId: string } | null }) =>
     payload ? <div data-testid="trace-pane" data-topic-id={payload.topicId} data-trace-id={payload.traceId} /> : null
 }))
+
+vi.mock('@renderer/components/chat/panes/PromptPreviewPane', () => {
+  promptPreviewModuleState.importCount += 1
+  return {
+    PromptPreviewPane: ({ request }: { request: { topicId?: string } }) => (
+      <div data-testid="prompt-preview-pane" data-topic-id={request.topicId} />
+    )
+  }
+})
 
 vi.mock('../TopicBranchPanel', () => {
   topicBranchPanelModuleState.importCount += 1
@@ -280,6 +290,20 @@ describe('TopicRightPane', () => {
 
     fireEvent.click(document.querySelector('[data-shell-tab-shortcut="trace"]') as HTMLElement)
     expect(await screen.findByTestId('trace-pane')).not.toBe(tracePane)
+  })
+
+  it('loads the prompt preview only once its tab opens, for the current topic', async () => {
+    render(
+      <TopicRightPane.Scope topicId="topic-a">
+        <TopicRightPane.Shortcuts />
+        <TopicRightPane.Viewport />
+      </TopicRightPane.Scope>
+    )
+
+    expect(promptPreviewModuleState.importCount).toBe(0)
+    fireEvent.click(document.querySelector('[data-shell-tab-shortcut="prompt-preview"]') as HTMLElement)
+
+    expect(await screen.findByTestId('prompt-preview-pane')).toHaveAttribute('data-topic-id', 'topic-a')
   })
 
   it('hides the trace tab when developer mode is off', async () => {

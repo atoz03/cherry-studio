@@ -111,6 +111,10 @@ type AgentEditFormValues = {
   heartbeatTimeoutMinutes: number
   languageMode: AgentLanguageMode
   languageCustom: string
+  /** null = automatic: onboarding runs until SOUL.md has content. */
+  bootstrapCompleted: boolean | null
+  identityInjectionEnabled: boolean
+  bundledInstructionsEnabled: boolean
 }
 
 type ToolTab = 'tools.builtin' | 'tools.knowledge' | 'tools.mcp' | 'tools.skills'
@@ -168,7 +172,10 @@ function defaultValuesForAgent(resource: AgentDetail): AgentEditFormValues {
     heartbeatInterval: form.heartbeatInterval,
     heartbeatTimeoutMinutes: form.heartbeatTimeoutMinutes,
     languageMode: form.languageMode,
-    languageCustom: form.languageCustom
+    languageCustom: form.languageCustom,
+    bootstrapCompleted: form.bootstrapCompleted ?? null,
+    identityInjectionEnabled: form.identityInjectionEnabled,
+    bundledInstructionsEnabled: form.bundledInstructionsEnabled
   }
 }
 
@@ -201,7 +208,10 @@ function buildAgentFormState(baseline: AgentFormState, values: AgentEditFormValu
     heartbeatInterval: values.heartbeatInterval,
     heartbeatTimeoutMinutes: values.heartbeatTimeoutMinutes,
     languageMode: values.languageMode,
-    languageCustom: values.languageCustom
+    languageCustom: values.languageCustom,
+    bootstrapCompleted: values.bootstrapCompleted ?? undefined,
+    identityInjectionEnabled: values.identityInjectionEnabled,
+    bundledInstructionsEnabled: values.bundledInstructionsEnabled
   }
 }
 
@@ -241,6 +251,11 @@ function advanceAgentFormBaseline(
       next.languageMode = submitted.languageMode
       next.languageCustom = submitted.languageCustom
     }
+    if (hasOwn(configuration, 'bootstrap_completed')) next.bootstrapCompleted = submitted.bootstrapCompleted
+    if (hasOwn(configuration, 'identity_injection_enabled'))
+      next.identityInjectionEnabled = submitted.identityInjectionEnabled
+    if (hasOwn(configuration, 'bundled_instructions_enabled'))
+      next.bundledInstructionsEnabled = submitted.bundledInstructionsEnabled
   }
 
   return next
@@ -588,7 +603,12 @@ function AgentEditDialogContent({
           forceMount
           hidden={activeTab !== 'prompt'}
           className="m-0 flex h-full min-h-0 flex-col">
-          <AgentPromptField form={form} modelName={promptModelName ?? null} portalContainer={dialogContentElement} />
+          <AgentPromptField
+            form={form}
+            modelName={promptModelName ?? null}
+            portalContainer={dialogContentElement}
+            builtin={Boolean(resource.configuration?.builtin_role)}
+          />
         </TabsContent>
         <TabsContent value="prompts" forceMount hidden={activeTab !== 'prompts'} className="m-0">
           <PromptBindingTab
@@ -613,7 +633,7 @@ function AgentEditDialogContent({
           </TabsContent>
         ) : null}
         <TabsContent value="advanced" forceMount hidden={activeTab !== 'advanced'} className="m-0">
-          <AgentAdvancedFields form={form} />
+          <AgentAdvancedFields form={form} caps={caps} />
         </TabsContent>
       </>
     </EditDialogShell>
@@ -1028,11 +1048,14 @@ function HeartbeatSettingsField({
 function AgentPromptField({
   form,
   modelName,
-  portalContainer
+  portalContainer,
+  builtin
 }: {
   form: UseFormReturn<AgentEditFormValues>
   modelName: string | null
   portalContainer: HTMLElement | null
+  /** Built-in Agents fall back to bundled instructions while the prompt is empty. */
+  builtin: boolean
 }) {
   const { t } = useTranslation()
   const [resetPreviewKey, setResetPreviewKey] = useState(0)
@@ -1054,38 +1077,75 @@ function AgentPromptField({
   }
 
   return (
+    <>
+      {builtin ? <BundledInstructionsField form={form} /> : null}
+      <FormField
+        control={form.control}
+        name="instructions"
+        render={({ field }) => (
+          <PromptEditorField
+            label={
+              <FieldLabelWithHelp
+                label={t('library.config.prompt.label')}
+                helpTrigger={<PromptVariablesPopover portalContainer={portalContainer} />}
+                formLabel={false}
+              />
+            }
+            value={field.value}
+            onChange={handlePromptChange}
+            placeholder={t('library.config.prompt.placeholder')}
+            previewValue={processedInstructions || instructions}
+            resetPreviewKey={resetPreviewKey}
+            fill
+            actions={
+              <PromptPolishActions
+                value={instructions}
+                fallbackSource={name}
+                emptyValueSystemPrompt={AGENT_PROMPT}
+                existingValueSystemPrompt={RESOURCE_PROMPT_POLISH_SYSTEM_PROMPT}
+                onChange={handlePromptActionChange}
+                onRunningChange={setPolishing}
+              />
+            }
+            minHeight={EDIT_DIALOG_PROMPT_MIN_HEIGHT}
+            maxHeight={EDIT_DIALOG_PROMPT_MAX_HEIGHT}
+            disabled={polishing}
+          />
+        )}
+      />
+    </>
+  )
+}
+
+const BUNDLED_INSTRUCTIONS_STATUS_KEYS = {
+  active: 'library.config.agent.field.bundled_instructions.active',
+  overridden: 'library.config.agent.field.bundled_instructions.overridden',
+  off: 'library.config.agent.field.bundled_instructions.off'
+} as const
+
+function BundledInstructionsField({ form }: { form: UseFormReturn<AgentEditFormValues> }) {
+  const { t } = useTranslation()
+  const instructions = form.watch('instructions')
+  const label = t('library.config.agent.field.bundled_instructions.label')
+
+  return (
     <FormField
       control={form.control}
-      name="instructions"
+      name="bundledInstructionsEnabled"
       render={({ field }) => (
-        <PromptEditorField
-          label={
-            <FieldLabelWithHelp
-              label={t('library.config.prompt.label')}
-              helpTrigger={<PromptVariablesPopover portalContainer={portalContainer} />}
-              formLabel={false}
-            />
-          }
-          value={field.value}
-          onChange={handlePromptChange}
-          placeholder={t('library.config.prompt.placeholder')}
-          previewValue={processedInstructions || instructions}
-          resetPreviewKey={resetPreviewKey}
-          fill
-          actions={
-            <PromptPolishActions
-              value={instructions}
-              fallbackSource={name}
-              emptyValueSystemPrompt={AGENT_PROMPT}
-              existingValueSystemPrompt={RESOURCE_PROMPT_POLISH_SYSTEM_PROMPT}
-              onChange={handlePromptActionChange}
-              onRunningChange={setPolishing}
-            />
-          }
-          minHeight={EDIT_DIALOG_PROMPT_MIN_HEIGHT}
-          maxHeight={EDIT_DIALOG_PROMPT_MAX_HEIGHT}
-          disabled={polishing}
-        />
+        <FormItem className="shrink-0 pb-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <FieldLabelWithHelp label={label} help={t('library.config.agent.field.bundled_instructions.help')} />
+            </div>
+            <FormControl>
+              <Switch size="sm" checked={field.value} onCheckedChange={field.onChange} aria-label={label} />
+            </FormControl>
+          </div>
+          <div className="text-muted-foreground text-xs leading-5">
+            {t(BUNDLED_INSTRUCTIONS_STATUS_KEYS[!field.value ? 'off' : instructions.trim() ? 'overridden' : 'active'])}
+          </div>
+        </FormItem>
       )}
     />
   )
@@ -1274,11 +1334,77 @@ function AgentToolsFields({
   )
 }
 
-function AgentAdvancedFields({ form }: { form: UseFormReturn<AgentEditFormValues> }) {
+function AgentAdvancedFields({
+  form,
+  caps
+}: {
+  form: UseFormReturn<AgentEditFormValues>
+  caps: AgentRuntimeCapabilities
+}) {
   const { t } = useTranslation()
+  const onboardingLabel = t('library.config.agent.field.onboarding.label')
+  const identityLabel = t('library.config.agent.field.identity_injection.label')
 
   return (
-    <div>
+    <div className="divide-y divide-border-subtle [&>*:first-child]:pt-0 [&>*:last-child]:pb-0 [&>*]:py-4">
+      {/* Only the Claude runtime receives Cherry's onboarding guide and identity snapshot. */}
+      {caps.instructions ? (
+        <>
+          <FormField
+            control={form.control}
+            name="bootstrapCompleted"
+            render={({ field }) => (
+              <FormItem>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <FieldLabelWithHelp
+                      label={onboardingLabel}
+                      help={t('library.config.agent.field.onboarding.help')}
+                    />
+                  </div>
+                  <FormControl>
+                    <Switch
+                      size="sm"
+                      checked={field.value !== true}
+                      onCheckedChange={(checked) => field.onChange(!checked)}
+                      aria-label={onboardingLabel}
+                    />
+                  </FormControl>
+                </div>
+                {field.value === null ? (
+                  <div className="text-muted-foreground text-xs leading-5">
+                    {t('library.config.agent.field.onboarding.auto')}
+                  </div>
+                ) : null}
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="identityInjectionEnabled"
+            render={({ field }) => (
+              <FormItem>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <FieldLabelWithHelp
+                      label={identityLabel}
+                      help={t('library.config.agent.field.identity_injection.help')}
+                    />
+                  </div>
+                  <FormControl>
+                    <Switch
+                      size="sm"
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                      aria-label={identityLabel}
+                    />
+                  </FormControl>
+                </div>
+              </FormItem>
+            )}
+          />
+        </>
+      ) : null}
       <FormField
         control={form.control}
         name="envVarsText"

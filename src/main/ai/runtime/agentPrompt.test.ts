@@ -15,6 +15,8 @@ import { PromptBuilder } from '@main/ai/agents/prompt'
 
 import { buildAgentRuntimePrompt } from './agentPrompt'
 
+const ALL_TOOLS = { reportArtifacts: true, memories: true }
+
 describe('Agent prompt onboarding', () => {
   const dbh = setupTestDatabase()
   const model = 'identity-test::test-model'
@@ -51,7 +53,7 @@ describe('Agent prompt onboarding', () => {
     const agent = agentService.getAgent(id)!
 
     expect(agent.instructions).toBe('')
-    const { append } = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent })
+    const { append } = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent, ...ALL_TOOLS })
 
     expect(append).toContain('## Bootstrap Mode')
     expect(append).toContain('**Discover the role**')
@@ -70,7 +72,7 @@ describe('Agent prompt onboarding', () => {
       instructions: 'Research primary sources and cite evidence.'
     })
     const agent = agentService.getAgent(id)!
-    const { append } = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent })
+    const { append } = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent, ...ALL_TOOLS })
 
     expect(append).toContain('<agent_instructions>\nResearch primary sources and cite evidence.\n</agent_instructions>')
     expect(append).toContain('## Bootstrap Mode')
@@ -93,7 +95,7 @@ describe('Agent prompt onboarding', () => {
       instructions: 'Research primary sources.'
     })
 
-    const { append } = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent })
+    const { append } = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent, ...ALL_TOOLS })
 
     expect(append).not.toContain('## Bootstrap Mode')
     const identity = await new PromptBuilder().buildMemoriesSection(agentDataPath)
@@ -102,5 +104,47 @@ describe('Agent prompt onboarding', () => {
     expect(identity).toContain('<user>\nCall the user Lin. They prefer Chinese.\n</user>')
     expect(identity).toContain('<facts>\nThe project is called Orchard.\n</facts>')
     expect(identity).not.toContain('Unrelated workspace identity')
+  })
+
+  it('leaves out the deliverables and memory blocks, and every agent-data path, when their tools are off', async () => {
+    const id = randomUUID()
+    const agentDataPath = await createAgentDataDirectory(root, id)
+    const agent = agentService.createAgentWithId(id, {
+      type: 'claude-code',
+      name: 'Researcher',
+      model,
+      instructions: 'Research primary sources.',
+      configuration: { bootstrap_completed: true }
+    })
+
+    const all = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent, ...ALL_TOOLS })
+    const none = await buildAgentRuntimePrompt({
+      workspacePath,
+      agentDataPath,
+      agent,
+      reportArtifacts: false,
+      memories: false
+    })
+
+    expect(all.sections.map((section) => section.id)).toEqual(
+      expect.arrayContaining(['report_artifacts', 'memories', 'agent_instructions'])
+    )
+    expect(none.sections.map((section) => section.id)).not.toContain('report_artifacts')
+    expect(none.sections.map((section) => section.id)).not.toContain('memories')
+    expect(none.append).not.toContain('## Reporting deliverables')
+    expect(none.append).not.toContain('## Memories')
+    expect(none.append).not.toContain(agentDataPath)
+    expect(none.append).toContain('Research primary sources.')
+  })
+
+  it('joins its labeled sections into exactly the appended text', async () => {
+    const id = randomUUID()
+    const agentDataPath = await createAgentDataDirectory(root, id)
+    const agent = agentService.createAgentWithId(id, { type: 'claude-code', name: 'New Agent', model })
+
+    const prompt = await buildAgentRuntimePrompt({ workspacePath, agentDataPath, agent, ...ALL_TOOLS })
+
+    expect(prompt.sections.map((section) => section.text).join('\n\n')).toBe(prompt.append)
+    expect(prompt.sections.every((section) => section.text.length > 0 && section.label.length > 0)).toBe(true)
   })
 })

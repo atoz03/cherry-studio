@@ -6,6 +6,7 @@ import type { HookInput, SyncHookJSONOutput } from '@anthropic-ai/claude-agent-s
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { PromptBuilder } from '@main/ai/agents/prompt'
+import { joinPromptSections } from '@main/ai/runtime/promptSections'
 
 import { createClaudeCodeIdentityHooks } from './claudeCode/identityHooks'
 
@@ -45,7 +46,7 @@ describe('Live Agent identity', () => {
 
   it('keeps mutable file contents out of the connection-lifetime prompt', async () => {
     await writeIdentity('A')
-    const { context } = await builder.buildPromptParts(root, { bootstrap_completed: true })
+    const context = joinPromptSections((await builder.buildPromptParts(root, { bootstrap_completed: true })).sections)
     expect(context).toContain(path.join(root, 'SOUL.md'))
     expect(context).not.toContain('Persona A')
     expect(context).not.toContain('User A')

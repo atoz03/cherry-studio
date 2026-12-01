@@ -31,6 +31,7 @@ import {
   MIN_TOOL_CALLS
 } from '@shared/data/types/assistant'
 import { createUniqueModelId, ENDPOINT_TYPE, type EndpointType, type Model } from '@shared/data/types/model'
+import type { EffectivePromptSettings } from '@shared/data/types/promptSettings'
 import type { Provider } from '@shared/data/types/provider'
 import { isFunctionCallingModel } from '@shared/utils/model'
 import { finalizeWebToolRoutes, resolveWebToolRoutes, type WebToolRoutes } from '@shared/utils/provider'
@@ -72,9 +73,10 @@ import {
 } from '../../../utils/options'
 import { getCustomParameters } from '../../../utils/reasoning'
 import { normalizeRequestedSelection, resolveReasoningInvocation } from '../../../utils/reasoningSerializers'
+import { joinPromptSections, toPromptSections } from '../../promptSections'
 import { createToolCallLimitStopCondition } from '../loop/toolLoopTermination'
 import type { AgentLoopHooks, AgentOptions } from '../loop/types'
-import { assembleSystemPrompt } from './assembleSystemPrompt'
+import { assembleSystemPromptSections } from './assembleSystemPrompt'
 import { buildTelemetry } from './buildTelemetry'
 import { resolveCapabilities } from './capabilities'
 import { createChatCompatibilityFetch } from './chatCompatibilityFetch'
@@ -84,6 +86,7 @@ import type { RequestFeature } from './feature'
 import { hasAnchorRow } from './features/contextBuild'
 import { INTERNAL_FEATURES } from './features/internalFeatures'
 import { type NativeFileSupport, resolveNativeFileSupport } from './nativeFileSupport'
+import { resolvePromptSettings } from './promptSettings'
 import type { RequestScope, SdkConfig } from './scope'
 
 const logger = loggerService.withContext('buildAgentParams')
@@ -159,60 +162,36 @@ export async function buildAgentParams(input: BuildAgentParamsInput): Promise<Bu
     request.conversation,
     assistant?.settings.contextSettings
   )
-  const hasPersistedOutputs = retained.persistedOutputPaths.size > 0
+  const promptSettings = resolvePromptSettings(assistant?.settings.promptSettings)
+  // fs_read is the only way back to offloaded output: without it nothing is offloaded or read back.
+  const fsReadEnabled = contextSettings.enabled && promptSettings.fsRead
+  const hasPersistedOutputs = fsReadEnabled && retained.persistedOutputPaths.size > 0
   // A marker minted on the last permitted tool step can never be read back —
   // the producing tool consumes that step and the loop ends.
   const hasReadBackStep = resolveToolCallLimit(assistant) > 1
   // Every condition a <persisted-output> marker needs to appear this request;
   // `resolveTruncateStorage` reuses the result rather than re-querying the row.
   const canOffloadToolOutputs =
-    contextSettings.enabled && request.contextOwner !== 'caller' && hasAnchorRow(request.messageId) && hasReadBackStep
-  const knowledgeBaseIds = resolveKnowledgeBaseScope(assistant?.knowledgeBaseIds, request.knowledgeBaseIds)
-  const toolSignals =
-    !request.disableTools && canModelConsumeTools(model)
-      ? await resolveRequestToolSignals(request, assistant)
-      : undefined
-  const webToolRoutes = await resolveRequestWebToolRoutes(model, provider, assistant, {
+    fsReadEnabled && request.contextOwner !== 'caller' && hasAnchorRow(request.messageId) && hasReadBackStep
+  const {
+    knowledgeBaseIds,
+    toolSignals,
+    tools,
+    mcpToolIds,
+    mcpResourceServerIds,
+    webToolRoutes: finalWebToolRoutes,
+    systemSections
+  } = await resolveRequestToolsAndPrompt({
+    request,
+    provider,
+    model,
+    assistant,
     endpointType: resolvedEndpoint.endpointType,
-    hasFunctionToolSignals: toolSignals
-      ? toolSignals.browserEnabled === true ||
-        toolSignals.computerUseEnabled === true ||
-        toolSignals.mcpToolIds.size > 0 ||
-        // Same `applies` gate the mcp_resource_* tools use, so a resource-only assistant is not
-        // mistaken for a request that loads no function tool.
-        toolSignals.mcpResourceServerIds.size > 0 ||
-        // Mirrors the KB tools' own `applies`: owning a base is not enough, this request must also
-        // scope one. ORing the two made every user with any KB look like a function-tool conflict,
-        // which withheld the server web-search route on Gemini 2.5 for requests that load no tool.
-        (toolSignals.hasAnyKnowledgeBase && knowledgeBaseIds.length > 0) ||
-        hasFileAttachments ||
-        Object.keys(request.callOverrides?.tools ?? {}).length > 0 ||
-        assistant?.settings.enableGenerateImage === true
-      : false,
-    reasoningEffort: request.reasoningEffort ?? assistant?.settings.reasoning_effort
+    promptSettings,
+    hasFileAttachments,
+    hasPersistedOutputs,
+    canOffloadToolOutputs
   })
-  const { tools, deferredEntries, hasCitableTools, mcpToolIds, mcpResourceServerIds, mcpServerIds } = toolSignals
-    ? await resolveTools(
-        request,
-        assistant,
-        model,
-        hasFileAttachments,
-        knowledgeBaseIds,
-        webToolRoutes,
-        toolSignals,
-        hasPersistedOutputs,
-        canOffloadToolOutputs
-      )
-    : {
-        tools: undefined,
-        deferredEntries: [] as ToolEntry[],
-        hasCitableTools: false,
-        mcpToolIds: new Set<string>(),
-        mcpResourceServerIds: new Set<string>(),
-        mcpServerIds: new Set<string>()
-      }
-  const hasFunctionTools = tools !== undefined && Object.keys(tools).length > 0
-  const finalWebToolRoutes = finalizeWebToolRoutes(webToolRoutes, model, provider, hasFunctionTools)
   const capabilities = assistant
     ? resolveCapabilities(model, provider, assistant, {
         webToolRoutes: finalWebToolRoutes,
@@ -341,20 +320,9 @@ export async function buildAgentParams(input: BuildAgentParamsInput): Promise<Bu
   const features = extraFeatures?.length ? [...INTERNAL_FEATURES, ...extraFeatures] : INTERNAL_FEATURES
   const contributions = collectFromFeatures(scope, features)
 
-  const mcpInstructions = buildMcpInstructionsContext(mcpServerIds)
+  // A caller-supplied system prompt is always sent, even empty; an assembled one only when non-empty.
   const system =
-    request.system !== undefined
-      ? [request.system, mcpInstructions].filter(Boolean).join('\n\n')
-      : await assembleSystemPrompt({
-          assistant,
-          model,
-          tools,
-          deferredEntries,
-          hasCitableTools,
-          webSearchEnabled: finalWebToolRoutes.webSearch !== 'none',
-          mcpInstructions,
-          contextSkills: await loadContextSkills(resolveContextSkillIds(assistant, request.conversation.topicId))
-        })
+    request.system !== undefined || systemSections.length > 0 ? joinPromptSections(systemSections) : undefined
   const options = buildAgentOptions(
     scope,
     contributions.stopConditions,
@@ -392,6 +360,102 @@ export async function buildAgentParams(input: BuildAgentParamsInput): Promise<Bu
     hookParts,
     nativeFileSupport,
     fileAttachments
+  }
+}
+
+export interface ResolveRequestToolsAndPromptInput {
+  request: BuildAgentParamsInput['request']
+  provider: Provider
+  model: Model
+  assistant: Assistant | undefined
+  endpointType: EndpointType | undefined
+  promptSettings: EffectivePromptSettings
+  hasFileAttachments: boolean
+  hasPersistedOutputs: boolean
+  canOffloadToolOutputs: boolean
+}
+
+/**
+ * Tool selection and the system-prompt sections it implies — everything the model is told besides
+ * the conversation. Shared by `buildAgentParams` and the Prompt Preview so both read one assembly.
+ */
+export async function resolveRequestToolsAndPrompt(input: ResolveRequestToolsAndPromptInput) {
+  const { request, provider, model, assistant, promptSettings, hasFileAttachments } = input
+  const knowledgeBaseIds = resolveKnowledgeBaseScope(assistant?.knowledgeBaseIds, request.knowledgeBaseIds)
+  const toolSignals =
+    !request.disableTools && canModelConsumeTools(model)
+      ? await resolveRequestToolSignals(request, assistant)
+      : undefined
+  const webToolRoutes = await resolveRequestWebToolRoutes(model, provider, assistant, {
+    endpointType: input.endpointType,
+    hasFunctionToolSignals: toolSignals
+      ? toolSignals.browserEnabled === true ||
+        toolSignals.computerUseEnabled === true ||
+        toolSignals.mcpToolIds.size > 0 ||
+        // Same `applies` gate the mcp_resource_* tools use, so a resource-only assistant is not
+        // mistaken for a request that loads no function tool.
+        toolSignals.mcpResourceServerIds.size > 0 ||
+        // Mirrors the KB tools' own `applies`: owning a base is not enough, this request must also
+        // scope one. ORing the two made every user with any KB look like a function-tool conflict,
+        // which withheld the server web-search route on Gemini 2.5 for requests that load no tool.
+        (toolSignals.hasAnyKnowledgeBase && knowledgeBaseIds.length > 0) ||
+        hasFileAttachments ||
+        Object.keys(request.callOverrides?.tools ?? {}).length > 0 ||
+        assistant?.settings.enableGenerateImage === true
+      : false,
+    reasoningEffort: request.reasoningEffort ?? assistant?.settings.reasoning_effort
+  })
+  const { tools, deferredEntries, hasCitableTools, mcpToolIds, mcpResourceServerIds, mcpServerIds } = toolSignals
+    ? await resolveTools(
+        request,
+        assistant,
+        model,
+        hasFileAttachments,
+        knowledgeBaseIds,
+        webToolRoutes,
+        toolSignals,
+        input.hasPersistedOutputs,
+        input.canOffloadToolOutputs
+      )
+    : {
+        tools: undefined,
+        deferredEntries: [] as ToolEntry[],
+        hasCitableTools: false,
+        mcpToolIds: new Set<string>(),
+        mcpResourceServerIds: new Set<string>(),
+        mcpServerIds: new Set<string>()
+      }
+  const hasFunctionTools = tools !== undefined && Object.keys(tools).length > 0
+  const finalWebToolRoutes = finalizeWebToolRoutes(webToolRoutes, model, provider, hasFunctionTools)
+
+  const mcpInstructions = promptSettings.mcpInstructions ? buildMcpInstructionsContext(mcpServerIds) : undefined
+  const systemSections =
+    request.system !== undefined
+      ? toPromptSections([
+          ['request_system', request.system],
+          ['mcp_instructions', mcpInstructions]
+        ])
+      : await assembleSystemPromptSections({
+          assistant,
+          model,
+          tools,
+          deferredEntries,
+          hasCitableTools,
+          webSearchEnabled: finalWebToolRoutes.webSearch !== 'none',
+          mcpInstructions,
+          promptSettings,
+          contextSkills: await loadContextSkills(resolveContextSkillIds(assistant, request.conversation.topicId))
+        })
+
+  return {
+    knowledgeBaseIds,
+    toolSignals,
+    tools,
+    deferredEntries,
+    mcpToolIds,
+    mcpResourceServerIds,
+    webToolRoutes: finalWebToolRoutes,
+    systemSections
   }
 }
 
@@ -843,28 +907,28 @@ export function applyCallOverrides(
   return { standardParams, providerOptions }
 }
 
-/** Mirrors the AI SDK / `ToolLoopAgent` default step cap (`stepCountIs(20)`). Used as the fallback
- *  bound when a feature contributes a `stopWhen` but no assistant base supplies one — passing any
- *  explicit `stopWhen` otherwise suppresses the SDK default and leaves the tool loop uncapped. */
-const SDK_DEFAULT_STEP_COUNT = 20
+/** Step cap for a tool loop no assistant bounds, raised above the AI SDK's own `stepCountIs(20)` so
+ *  long agentic runs are not cut short. Also the fallback bound when a feature contributes a `stopWhen`
+ *  but no assistant base supplies one — any explicit `stopWhen` suppresses the SDK default. */
+const DEFAULT_STEP_COUNT = 200
 
 /**
  * OR the assistant's step cap with feature-contributed stop conditions. An explicit `stopWhen`
  * suppresses the loop's default `stepCountIs(20)`, so when a feature contributes a condition but no
- * assistant base supplies a cap, fall back to that default — otherwise an assistant-less tool loop
- * (e.g. a `chatId`-only steer-yield request) would run unbounded.
+ * assistant base supplies a cap, fall back to `DEFAULT_STEP_COUNT` — otherwise an assistant-less tool
+ * loop (e.g. a `chatId`-only steer-yield request) would run unbounded.
  */
 export function composeStopWhen(
   baseStopWhen: StopCondition<ToolSet> | undefined,
   featureStopConditions: StopCondition<ToolSet>[]
 ): StopCondition<ToolSet> | StopCondition<ToolSet>[] | undefined {
   if (featureStopConditions.length === 0) return baseStopWhen
-  const base = baseStopWhen ?? stepCountIs(SDK_DEFAULT_STEP_COUNT)
+  const base = baseStopWhen ?? stepCountIs(DEFAULT_STEP_COUNT)
   return [base, ...featureStopConditions]
 }
 
 export function resolveToolCallLimit(assistant: Assistant | undefined): number {
-  if (!assistant) return SDK_DEFAULT_STEP_COUNT
+  if (!assistant) return DEFAULT_STEP_COUNT
 
   const enableMaxToolCalls = assistant.settings?.enableMaxToolCalls ?? DEFAULT_ASSISTANT_SETTINGS.enableMaxToolCalls
   if (!enableMaxToolCalls) {

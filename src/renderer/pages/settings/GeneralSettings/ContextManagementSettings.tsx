@@ -33,7 +33,7 @@ import type { Model, UniqueModelId } from '@shared/data/types/model'
 import { clampThresholdPercent } from '@shared/utils/contextSettings'
 import { isNonChatModel } from '@shared/utils/model'
 
-const SettingRowTitleWithTooltip = ({ title, description }: { title: string; description: string }) => (
+export const SettingRowTitleWithTooltip = ({ title, description }: { title: string; description: string }) => (
   <SettingRowTitle className="gap-1">
     {title}
     <InfoTooltip

@@ -367,6 +367,14 @@ const CLAUDE_TOOL_REGISTRY = {
     description: 'Generates an image from a text prompt using your configured painting model',
     mcpServer: 'cherry-tools'
   },
+  // Pure declaration tool behind the artifacts card; disabling it also drops its prompt guidance.
+  CherryReportArtifacts: {
+    name: 'mcp__cherry-tools__report_artifacts',
+    category: 'orchestration',
+    exposure: 'user',
+    description: 'Reports the final deliverable files so they show as an artifacts card',
+    mcpServer: 'cherry-tools'
+  },
   // agent-memory (cross-session memory)
   AgentMemory: {
     name: 'mcp__agent-memory__memory',
@@ -459,7 +467,8 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   'mcp__cherry-tools__cron': 'Scheduler',
   'mcp__cherry-tools__notify': 'Notify',
   'mcp__cherry-tools__config': 'Configuration',
-  'mcp__cherry-tools__generate_image': 'Generate Image'
+  'mcp__cherry-tools__generate_image': 'Generate Image',
+  'mcp__cherry-tools__report_artifacts': 'Report Deliverables'
 }
 
 /**

@@ -54,7 +54,10 @@ Creating an Agent preserves an empty System Prompt; it does not supply a generic
 role. Having a configured System Prompt selects the kind of onboarding, not
 whether onboarding is complete. `bootstrap_completed: true` skips onboarding,
 `false` explicitly restarts it, and an absent flag uses substantial existing
-`SOUL.md` content as the legacy completion signal.
+`SOUL.md` content as the legacy completion signal. New Agents are created with
+`bootstrap_completed: true`, so onboarding runs only after the user turns on the
+Agent editor's Onboarding switch; Agents saved without the flag keep the
+automatic signal.
 
 `SOUL.md` is not a replica of Agent configuration. With a configured System Prompt, bootstrap may create or edit it only to record the Agent's name, personality, tone, and communication style; it must not discover, restate, or replace the configured role. Without a configured System Prompt, bootstrap preserves the legacy flow and may discover and store the role in `SOUL.md`. Bootstrap records user context in `USER.md` in both modes.
 
@@ -63,13 +66,15 @@ Saving Agent configuration never writes `SOUL.md`, and editing `SOUL.md` never w
 The memory context tells the Agent to apply its loaded persona in replies and
 introductions, personalize responses with the user profile, and consult durable
 facts when recalling decisions. The stable system prompt supplies the identity
-application rules and absolute storage paths; mutable file contents are loaded by runtime hooks.
+application rules and absolute storage paths in its `## Memories` block, which is sent only
+while the Memory tool is mounted; mutable file contents are loaded by runtime hooks.
 
 The `agent-memory` MCP server owns memory tool instructions: updating durable
 facts, appending events, and searching journal history. Each runtime connection
 gets an in-process protocol instance bound to its Agent's storage. Disabling
-Memory unmounts this server and its instructions; it does not disable the
-SOUL.md, USER.md, or existing FACT.md snapshots.
+Memory unmounts this server and its instructions and drops the `## Memories`
+block with its local paths; it does not disable the SOUL.md, USER.md, or
+existing FACT.md snapshots, which follow the identity snapshot switch.
 
 Before each new turn, the harness checks `SOUL.md`, `USER.md`, and `memory/FACT.md`
 in Agent storage and delivers a complete `<agent_identity>` snapshot. This does
@@ -77,13 +82,38 @@ not depend on the model choosing a Read tool or a skill. Creation, edits,
 clearing, and deletion take effect on the next turn of a reused connection.
 Empty sections explicitly withdraw previous contents, including those preserved
 in conversation summaries. The latest snapshot remains subordinate to the Agent
-System Prompt and current user instructions.
+System Prompt and current user instructions. Setting
+`configuration.identity_injection_enabled` to `false` (the Identity snapshot
+switch) mounts no identity hooks; while the Memory tool is mounted, the
+`## Memories` rules instead tell the Agent to read `SOUL.md` and `USER.md` on
+demand.
 
 Claude Code supplies identity through `UserPromptSubmit.additionalContext`,
 deduplicated per connection, and reloads it through `SessionStart` after native
 compaction or session restoration. This does not rebuild a connection solely because
 an identity file changed. Changes made during an active turn are picked up at the
 next turn boundary; workspace prompt files retain their existing lifecycle.
+
+## Optional blocks and Prompt Preview
+
+`buildAgentRuntimePrompt` returns Cherry's appended text as labeled sections:
+`append` is exactly those sections joined by blank lines, so the runtime and the
+Prompt Preview read the same blocks. These blocks follow user choices instead of
+being forced on:
+
+| Block | Sent when | Control |
+|---|---|---|
+| `## Reporting deliverables` | `mcp__cherry-tools__report_artifacts` is not in the Agent's `disabledTools` | Report Deliverables tool switch |
+| `## Memories`, with absolute agent-data paths | The Memory tool is mounted | Memory tool switch |
+| `<agent_identity>` turn snapshot | `configuration.identity_injection_enabled` is not `false` | Identity snapshot switch |
+| Bootstrap onboarding | The onboarding rules above select it | Onboarding switch |
+| Built-in Agent bundled instructions | The System Prompt is blank and `configuration.bundled_instructions_enabled` is not `false` | Bundled instructions switch, shown for built-in Agents |
+
+The chat and Agent right panes offer a read-only Prompt Preview through the
+`ai.prompt.preview` IpcApi route. It assembles these sections and the tools Cherry
+controls without calling a model and without provisioning Agent files. It does
+not show the Claude Code preset prompt or its native tools; Developer Mode's
+`http.request` trace span shows the exact provider payload.
 
 ## Update and variable lifecycle
 
@@ -97,7 +127,8 @@ not force a rebuild every turn.
 
 ## Implementation map
 
-- `src/main/ai/runtime/agentPrompt.ts` owns shared precedence, variable materialization, and the `{ base, append }` contract.
+- `src/main/ai/runtime/agentPrompt.ts` owns shared precedence, variable materialization, and the `{ base, sections, append }` contract.
+- `src/main/ai/runtime/promptSections.ts` labels sections and joins them into the sent text; `src/main/ai/runtime/promptPreview.ts` serves the Prompt Preview.
 - The Claude Code driver under `src/main/ai/runtime/claudeCode/` maps that contract into its SDK options.
 - `src/main/ai/agents/prompt.ts` owns workspace base selection and persona/memory context.
 - `src/main/ai/runtime/claudeCode/identityHooks.ts` delivers live identity through native runtime hooks.

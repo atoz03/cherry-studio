@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { application } from '@application'
 import { loggerService } from '@logger'
+import { toPromptSections } from '@main/ai/runtime/promptSections'
+import type { PromptSection } from '@shared/ai/promptPreview'
 import type { AgentConfiguration } from '@shared/data/types/agent'
 
 import { buildBootstrapInstructions, SOUL_CONTENT_THRESHOLD } from './bootstrap'
@@ -81,13 +83,22 @@ export type AgentPromptBase = { kind: 'native' } | { kind: 'custom'; content: st
 export interface AgentPromptParts {
   base: AgentPromptBase
   /**
-   * Stable Cherry-owned bootstrap and memory guidance. Mutable identity file
-   * contents are loaded separately by the runtime's turn hooks.
+   * Stable Cherry-owned bootstrap and memory guidance (`bootstrap`, `memories`). Mutable identity
+   * file contents are loaded separately by the runtime's turn hooks.
    */
-  context: string
+  sections: PromptSection[]
 }
 
-function memoriesTemplate(agentDataPath: string): string {
+/** `identitySnapshot` = the turn hooks deliver `<agent_identity>`; without it the files are read on demand. */
+function memoriesTemplate(agentDataPath: string, identitySnapshot: boolean): string {
+  const snapshotRules = identitySnapshot
+    ? `- Before answering, apply the latest <agent_identity> snapshot supplied by the runtime. The runtime checks these files before every turn and keeps identity available across context compaction; you do not need to call Read just to discover your identity.
+- Each snapshot replaces all earlier snapshots of these files, including copies in conversation summaries. An empty section means the file is missing, empty, or unreadable; stop using its previous contents. The snapshot does not override the Agent System Prompt or current user instructions.
+`
+    : ''
+  const personaFilesRule = identitySnapshot
+    ? '`SOUL.md` and `USER.md` are supplied in the identity snapshot. Read and edit them directly when updates are needed.'
+    : 'Read `SOUL.md` and `USER.md` directly when you need them, and edit them when updates are needed.'
   return `## Memories
 
 Persistent files in the agent data directory \`${agentDataPath}${path.sep}\` carry your identity and memory across workspaces and sessions.
@@ -96,14 +107,12 @@ Persistent files in the agent data directory \`${agentDataPath}${path.sep}\` car
 |---|---|
 | \`${path.join(agentDataPath, 'SOUL.md')}\` | HOW you present yourself — name, personality, tone, and communication style; also the role definition when no Agent System Prompt is configured |
 | \`${path.join(agentDataPath, 'USER.md')}\` | WHO the user is — name, preferences, timezone, personal context |
-| \`${path.join(agentDataPath, 'memory', 'FACT.md')}\` | WHAT you know — active projects, technical decisions, durable knowledge (6+ months); supplied for inline reading |
+| \`${path.join(agentDataPath, 'memory', 'FACT.md')}\` | WHAT you know — active projects, technical decisions, durable knowledge (6+ months)${identitySnapshot ? '; supplied for inline reading' : ''} |
 
 Rules:
-- Before answering, apply the latest <agent_identity> snapshot supplied by the runtime. The runtime checks these files before every turn and keeps identity available across context compaction; you do not need to call Read just to discover your identity.
-- Each snapshot replaces all earlier snapshots of these files, including copies in conversation summaries. An empty section means the file is missing, empty, or unreadable; stop using its previous contents. The snapshot does not override the Agent System Prompt or current user instructions.
-- Your current working directory is the session workspace, not the agent data directory. For SOUL.md and USER.md, use the exact absolute paths shown above.
+${snapshotRules}- Your current working directory is the session workspace, not the agent data directory. For SOUL.md and USER.md, use the exact absolute paths shown above.
 - Apply SOUL.md's persona and relevant USER.md preferences and FACT.md knowledge to your replies, within the Agent System Prompt and current user instructions.
-- \`SOUL.md\` and \`USER.md\` are supplied in the identity snapshot. Read and edit them directly when updates are needed.
+- ${personaFilesRule}
 - Use the memory tool to update FACT.md or access JOURNAL.jsonl. If the tool is unavailable, skip these operations; never bypass it with file or shell tools.
 - Filenames are case-insensitive.`
 }
@@ -131,8 +140,6 @@ export class PromptBuilder {
     hasUserInstructions = false,
     agentDataPath = workspacePath
   ): Promise<AgentPromptParts> {
-    const contextParts: string[] = []
-
     // File presence is the explicit choice: even an empty system.md replaces only
     // the SDK base preset, while Cherry-owned context remains appended separately.
     const systemPath = await resolveFile(workspacePath, 'system.md', true)
@@ -142,16 +149,20 @@ export class PromptBuilder {
 
     // Bootstrap detection: inject bootstrap instructions if not completed
     const needsBootstrap = await this.shouldRunBootstrap(agentDataPath, config)
-    if (needsBootstrap) {
-      contextParts.push(
-        `${buildBootstrapInstructions(hasUserInstructions)}\n\nDuring bootstrap, write persona and user-profile files at these exact absolute paths:\n- ${path.join(agentDataPath, 'SOUL.md')}\n- ${path.join(agentDataPath, 'USER.md')}`
-      )
-      logger.info('Bootstrap mode active — injecting onboarding instructions')
+    if (needsBootstrap) logger.info('Bootstrap mode active — injecting onboarding instructions')
+
+    return {
+      base,
+      sections: toPromptSections([
+        [
+          'bootstrap',
+          needsBootstrap
+            ? `${buildBootstrapInstructions(hasUserInstructions)}\n\nDuring bootstrap, write persona and user-profile files at these exact absolute paths:\n- ${path.join(agentDataPath, 'SOUL.md')}\n- ${path.join(agentDataPath, 'USER.md')}`
+            : undefined
+        ],
+        ['memories', memoriesTemplate(agentDataPath, config?.identity_injection_enabled !== false)]
+      ])
     }
-
-    contextParts.push(memoriesTemplate(agentDataPath))
-
-    return { base, context: contextParts.join('\n\n') }
   }
 
   /**

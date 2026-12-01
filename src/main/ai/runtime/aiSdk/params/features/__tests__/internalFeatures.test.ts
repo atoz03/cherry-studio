@@ -274,6 +274,22 @@ describe('INTERNAL_FEATURES — decision matrix', () => {
     ).toBe('hello /think')
   })
 
+  it('keeps the Qwen /no_think switch with every built-in prompt block turned off', async () => {
+    const promptSettings = { citations: false, currentDate: false, mcpInstructions: false, fsRead: false }
+    const scope = makeScope({
+      provider: { id: 'nvidia' },
+      model: {
+        id: 'nvidia::qwen3-32b',
+        providerId: 'nvidia',
+        reasoning: { selectableEfforts: ['none', 'auto'], thinkingTokenLimits: { min: 1024, max: 38_912 } }
+      },
+      assistant: { id: 'a', settings: { reasoning_effort: 'none', promptSettings } as Assistant['settings'] },
+      reasoning: { kind: 'off', selection: 'none', emissions: [{ target: 'enable_thinking', value: false }] }
+    })
+
+    expect(await qwenUserText(scope)).toBe('hello /no_think')
+  })
+
   it('qwen-thinking applies to assistant-less requests with an explicit reasoning selection (translate)', async () => {
     const base: Parameters<typeof makeScope>[0] = {
       provider: { id: 'nvidia' },

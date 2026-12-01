@@ -49,6 +49,12 @@ export interface AgentFormState {
   languageMode: AgentLanguageMode
   /** Draft label; only meaningful when `languageMode` is custom. */
   languageCustom: string
+  /** `configuration.bootstrap_completed`; undefined = onboarding runs until SOUL.md has content. */
+  bootstrapCompleted: boolean | undefined
+  /** `configuration.identity_injection_enabled`; absent = on. */
+  identityInjectionEnabled: boolean
+  /** `configuration.bundled_instructions_enabled`; absent = on. Built-in Agents only. */
+  bundledInstructionsEnabled: boolean
 }
 
 function asString(value: unknown): string {
@@ -114,7 +120,10 @@ export function buildInitialAgentFormState(agent?: AgentDetail | null, skillIds:
     heartbeatEnabled: isHeartbeatEnabled(cfg),
     heartbeatInterval: clampHeartbeatIntervalMinutes(cfg.heartbeat_interval),
     heartbeatTimeoutMinutes: normalizeHeartbeatTimeoutMinutes(cfg.heartbeat_timeout_minutes),
-    ...initialLanguageFields(cfg.language)
+    ...initialLanguageFields(cfg.language),
+    bootstrapCompleted: cfg.bootstrap_completed,
+    identityInjectionEnabled: cfg.identity_injection_enabled !== false,
+    bundledInstructionsEnabled: cfg.bundled_instructions_enabled !== false
   }
 }
 
@@ -225,6 +234,18 @@ export function diffAgentUpdate(baseline: AgentFormState, next: AgentFormState):
   }
   if (baseline.heartbeatTimeoutMinutes !== next.heartbeatTimeoutMinutes) {
     cfgPatch.heartbeat_timeout_minutes = normalizeHeartbeatTimeoutMinutes(next.heartbeatTimeoutMinutes)
+    cfgDirty = true
+  }
+  if (baseline.bootstrapCompleted !== next.bootstrapCompleted) {
+    cfgPatch.bootstrap_completed = next.bootstrapCompleted
+    cfgDirty = true
+  }
+  if (baseline.identityInjectionEnabled !== next.identityInjectionEnabled) {
+    cfgPatch.identity_injection_enabled = next.identityInjectionEnabled
+    cfgDirty = true
+  }
+  if (baseline.bundledInstructionsEnabled !== next.bundledInstructionsEnabled) {
+    cfgPatch.bundled_instructions_enabled = next.bundledInstructionsEnabled
     cfgDirty = true
   }
   const languagePatch = diffLanguageUpdate(baseline, next)

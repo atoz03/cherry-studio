@@ -51,6 +51,7 @@ import {
   MIN_TRUNCATE_THRESHOLD
 } from '@shared/data/types/contextSettings'
 import type { Model, UniqueModelId } from '@shared/data/types/model'
+import type { EffectivePromptSettings } from '@shared/data/types/promptSettings'
 import { clampThresholdPercent } from '@shared/utils/contextSettings'
 import { isNonChatModel } from '@shared/utils/model'
 
@@ -108,6 +109,11 @@ type AssistantEditFormValues = {
   contextMaxMessages: number | null
   contextCompressThresholdPercent: number | null
   contextCompressModelId: string | null
+  promptOverrideEnabled: boolean
+  promptCitations: boolean
+  promptCurrentDate: boolean
+  promptMcpInstructions: boolean
+  promptFsRead: boolean
   knowledgeBaseIds: string[]
   mcpServerIds: string[]
 }
@@ -150,6 +156,11 @@ function defaultValuesForAssistant(resource: AssistantEditDialogResource): Assis
     contextMaxMessages: form.contextMaxMessages,
     contextCompressThresholdPercent: form.contextCompressThresholdPercent,
     contextCompressModelId: form.contextCompressModelId,
+    promptOverrideEnabled: form.promptOverrideEnabled,
+    promptCitations: form.promptCitations,
+    promptCurrentDate: form.promptCurrentDate,
+    promptMcpInstructions: form.promptMcpInstructions,
+    promptFsRead: form.promptFsRead,
     knowledgeBaseIds: [...form.knowledgeBaseIds],
     mcpServerIds: [...form.mcpServerIds]
   }
@@ -191,6 +202,11 @@ function buildAssistantFormState(baseline: AssistantFormState, values: Assistant
     contextMaxMessages: values.contextMaxMessages,
     contextCompressThresholdPercent: values.contextCompressThresholdPercent,
     contextCompressModelId: values.contextCompressModelId,
+    promptOverrideEnabled: values.promptOverrideEnabled,
+    promptCitations: values.promptCitations,
+    promptCurrentDate: values.promptCurrentDate,
+    promptMcpInstructions: values.promptMcpInstructions,
+    promptFsRead: values.promptFsRead,
     knowledgeBaseIds: values.knowledgeBaseIds,
     mcpServerIds: values.mcpServerIds
   }
@@ -760,6 +776,10 @@ function AssistantAdvancedFields({
   const [globalTruncateThreshold] = usePreference('chat.context_settings.truncate_threshold')
   const [globalCompressModelId] = usePreference('chat.context_settings.compress.model_id')
   const [globalCompressThreshold] = usePreference('chat.context_settings.compress.threshold_percent')
+  const [globalCitations] = usePreference('chat.prompt_settings.citations.enabled')
+  const [globalCurrentDate] = usePreference('chat.prompt_settings.current_date.enabled')
+  const [globalMcpInstructions] = usePreference('chat.prompt_settings.mcp_instructions.enabled')
+  const [globalFsRead] = usePreference('chat.prompt_settings.fs_read.enabled')
   const temperatureMarks = [
     { value: 0, label: t('library.config.basic.precise') },
     { value: 1, label: '1' },
@@ -927,6 +947,16 @@ function AssistantAdvancedFields({
           truncateThreshold: globalTruncateThreshold,
           compressThreshold: clampThresholdPercent(globalCompressThreshold),
           compressModelId: globalCompressModelId || null
+        }}
+      />
+
+      <PromptSettingsFields
+        form={form}
+        globalDefaults={{
+          citations: globalCitations,
+          currentDate: globalCurrentDate,
+          mcpInstructions: globalMcpInstructions,
+          fsRead: globalFsRead
         }}
       />
 
@@ -1155,6 +1185,104 @@ function ContextManagementFields({
           />
         </div>
       ) : null}
+    </>
+  )
+}
+
+const PROMPT_SETTING_FIELDS = [
+  {
+    name: 'promptCitations',
+    setting: 'citations',
+    labelKey: 'settings.models.built_in_prompts.citations',
+    helpKey: 'settings.models.built_in_prompts.citations_description'
+  },
+  {
+    name: 'promptCurrentDate',
+    setting: 'currentDate',
+    labelKey: 'settings.models.built_in_prompts.current_date',
+    helpKey: 'settings.models.built_in_prompts.current_date_description'
+  },
+  {
+    name: 'promptMcpInstructions',
+    setting: 'mcpInstructions',
+    labelKey: 'settings.models.built_in_prompts.mcp_instructions',
+    helpKey: 'settings.models.built_in_prompts.mcp_instructions_description'
+  },
+  {
+    name: 'promptFsRead',
+    setting: 'fsRead',
+    labelKey: 'settings.models.built_in_prompts.fs_read',
+    helpKey: 'settings.models.built_in_prompts.fs_read_description'
+  }
+] as const satisfies readonly {
+  name: keyof AssistantEditFormValues
+  setting: keyof EffectivePromptSettings
+  labelKey: string
+  helpKey: string
+}[]
+
+function PromptSettingsFields({
+  form,
+  globalDefaults
+}: {
+  form: UseFormReturn<AssistantEditFormValues>
+  globalDefaults: EffectivePromptSettings
+}) {
+  const { t } = useTranslation()
+  const overrideEnabled = form.watch('promptOverrideEnabled')
+  // Same seeding rule as the context override: only an assistant with no stored override starts from the globals.
+  const hadStoredOverride = useRef(overrideEnabled)
+
+  const onOverrideToggle = (checked: boolean) => {
+    if (checked && !hadStoredOverride.current) {
+      for (const { name, setting } of PROMPT_SETTING_FIELDS) {
+        form.setValue(name, globalDefaults[setting], { shouldDirty: true })
+      }
+    }
+    form.setValue('promptOverrideEnabled', checked, { shouldDirty: true })
+  }
+
+  return (
+    <>
+      <ToggleFieldGroup
+        label={t('library.config.basic.built_in_prompts')}
+        description={t('library.config.basic.field.built_in_prompts.hint')}
+        enabled={overrideEnabled}
+        onEnabledChange={onOverrideToggle}
+      />
+      {overrideEnabled ? (
+        <div className="-mt-2 grid gap-4 pl-4">
+          {PROMPT_SETTING_FIELDS.map(({ name, labelKey, helpKey }) => (
+            <FormField
+              key={name}
+              control={form.control}
+              name={name}
+              render={({ field }) => (
+                <FormItem>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <FieldLabelWithHelp label={t(labelKey)} help={t(helpKey)} />
+                    </div>
+                    <FormControl>
+                      <Switch
+                        size="sm"
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        aria-label={t(labelKey)}
+                      />
+                    </FormControl>
+                  </div>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="-mt-2 text-muted-foreground text-xs leading-5">
+          {t('library.config.basic.built_in_prompts_inherited')}
+        </div>
+      )}
     </>
   )
 }

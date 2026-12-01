@@ -25,6 +25,7 @@ import { formatErrorMessage } from '@renderer/utils/error'
 import { isValidProxyUrl } from '@renderer/utils/url'
 import { isNonChatModel } from '@shared/utils/model'
 
+import { BuiltinPromptSettings } from './BuiltinPromptSettings'
 import { ContextManagementSettings } from './ContextManagementSettings'
 import { MemorySettingsRows } from './MemorySettingsRows'
 import { TabKeepAliveRow } from './TabKeepAliveRow'
@@ -275,6 +276,8 @@ const GeneralSettings: FC = () => {
       </SettingGroup>
 
       <ContextManagementSettings />
+
+      <BuiltinPromptSettings />
 
       <SettingGroup theme={theme}>
         <SettingTitle>{t('settings.general.sections.retry')}</SettingTitle>

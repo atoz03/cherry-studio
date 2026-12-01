@@ -43,6 +43,7 @@ const {
   resolveArtifactPaneFileSelectionMock,
   systemFileTreeState,
   tracePaneModuleLoadMock,
+  promptPreviewModuleLoadMock,
   useArtifactFileTreeModelMock,
   useCommandHandlerMock,
   useDirectoryTreeMock,
@@ -77,6 +78,7 @@ const {
     version: 0
   },
   tracePaneModuleLoadMock: vi.fn(),
+  promptPreviewModuleLoadMock: vi.fn(),
   useArtifactFileTreeModelMock: vi.fn(),
   useCommandHandlerMock: vi.fn(),
   useDirectoryTreeMock: vi.fn(),
@@ -371,6 +373,15 @@ vi.mock('@renderer/components/chat/panes/useArtifactFileTreeModel', () => ({
 vi.mock('@renderer/components/chat/trace/TracePane', () => {
   tracePaneModuleLoadMock()
   return { TracePane: () => <div data-testid="trace-pane" /> }
+})
+
+vi.mock('@renderer/components/chat/panes/PromptPreviewPane', () => {
+  promptPreviewModuleLoadMock()
+  return {
+    PromptPreviewPane: ({ request }: { request: { sessionId?: string } }) => (
+      <div data-testid="prompt-preview-pane" data-session-id={request.sessionId} />
+    )
+  }
 })
 
 vi.mock('../AgentBrowserView', () => ({
@@ -2102,6 +2113,20 @@ describe('AgentRightPane', () => {
     expect(useDirectoryTreeMock).toHaveBeenLastCalledWith(undefined, { maxDepth: 1, watchMissingRoot: true })
   })
 
+  it('loads the prompt preview only once its tab opens, for the current session', async () => {
+    render(
+      <TestAgentRightPane sessionId="session-a" workspacePath="/workspace" messages={[]} partsByMessageId={{}}>
+        <AgentRightPane.Shortcuts />
+        <AgentRightPane.Viewport />
+      </TestAgentRightPane>
+    )
+
+    expect(promptPreviewModuleLoadMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'chat.prompt_preview.title' }))
+
+    expect(await screen.findByTestId('prompt-preview-pane')).toHaveAttribute('data-session-id', 'session-a')
+  })
+
   it('hides conversation shortcuts when the conversation is unavailable', () => {
     render(
       <TestAgentRightPane
@@ -2120,6 +2145,7 @@ describe('AgentRightPane', () => {
     expect(screen.queryByRole('button', { name: 'agent.right_pane.tabs.files' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'agent.right_pane.tabs.status' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'trace.label' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'chat.prompt_preview.title' })).toBeNull()
   })
 
   it('resolves a dynamic flow panel from the declared flow capability', () => {

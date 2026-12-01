@@ -12,6 +12,7 @@ import { ReasoningEffortOptionSchema } from '@shared/types/aiSdk'
 import { ContextSettingsOverrideSchema } from './contextSettings'
 import { GroupIdSchema } from './group'
 import { ReasoningSummarySchema, ServiceTierSelectionSchema, UniqueModelIdSchema } from './model'
+import { PromptSettingsOverrideSchema } from './promptSettings'
 
 // ============================================================================
 // Sub-Schemas
@@ -98,6 +99,10 @@ export const AssistantSettingsSchema = z.object({
    *  and the resolver's `??` chain treats null/undefined alike. */
   contextSettings: ContextSettingsOverrideSchema.nullable().optional(),
 
+  /** Fork: per-assistant override of the built-in prompt blocks and helper tools. Absent or `null`
+   *  = inherit the global `chat.prompt_settings.*` preferences (same wire contract as `contextSettings`). */
+  promptSettings: PromptSettingsOverrideSchema.nullable().optional(),
+
   /** Fork: installed-skill ids whose SKILL.md is kept in this assistant's system prompt (see `src/main/ai/skills/contextSkills.ts`). */
   contextSkillIds: z.array(z.string()).optional()
 })
@@ -114,7 +119,7 @@ export const DEFAULT_ASSISTANT_SETTINGS: AssistantSettings = {
   streamOutput: true,
   reasoning_effort: 'default',
   mcpMode: DEFAULT_MCP_MODE,
-  maxToolCalls: 100,
+  maxToolCalls: 200,
   enableMaxToolCalls: true,
   enableWebSearch: false,
   enableGenerateImage: false,

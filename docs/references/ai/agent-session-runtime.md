@@ -96,18 +96,18 @@ also require their own lifecycle and product decisions.
 
 `src/main/ai/runtime/agentPrompt.ts` is the single materializer for Cherry-owned Agent prompt policy. Every runtime with the `instructions` capability (currently only Claude Code; Pi agents keep the user's own pi prompt) passes the same Agent, workspace, agent-data path, channel state, and resolved citation guidance into `buildAgentRuntimePrompt()`, then maps its `{ base, append }` result into the runtime SDK.
 
-The common materializer owns Cherry policy content, semantic authority, and the ordering of blocks carried through its `append` result:
+The common materializer owns Cherry policy content, semantic authority, and the ordering of blocks carried through its labeled `sections`, joined into its `append` result:
 
 1. instruction precedence when an Agent System Prompt exists;
-2. bootstrap, identity, and memory context from `PromptBuilder` (`SOUL.md`, `USER.md`, `memory/FACT.md`);
+2. bootstrap, identity, and memory context from `PromptBuilder` (`SOUL.md`, `USER.md`, `memory/FACT.md`); the `## Memories` block is sent only while the Memory tool is mounted;
 3. variable-resolved Agent System Prompt text and its authority wrapper;
 4. context required when `system.md` replaces a native base;
 5. linked-channel security policy;
 6. citation markers for the lookup tools the runtime actually exposes;
-7. final-deliverable declaration through `mcp__cherry-tools__report_artifacts`;
+7. final-deliverable declaration through `mcp__cherry-tools__report_artifacts`, only while that tool is not disabled;
 8. the effective agent reply language (global `agent.language` default + per-agent `configuration.language` override, when set — otherwise no language constraint; `getEffectiveAgentLanguage` with `AgentLanguageSchema` single-line validation).
 
-Built-in Agent resolution and provisioning are part of this common path: an empty DB instruction field resolves the current localized bundled definition, the Assistant has a minimal fail-safe role if that bundle is unavailable, and persona/memory files are initialized under the Agent data directory before `PromptBuilder` reads them. A non-empty DB instruction remains user-owned. Prompt variables such as `{{username}}` and `{{model_name}}` are resolved identically for every runtime.
+Built-in Agent resolution and provisioning are part of this common path: unless `configuration.bundled_instructions_enabled` is `false`, an empty DB instruction field resolves the current localized bundled definition, the Assistant has a minimal fail-safe role if that bundle is unavailable, and persona/memory files are initialized under the Agent data directory before `PromptBuilder` reads them. A non-empty DB instruction remains user-owned. Prompt variables such as `{{username}}` and `{{model_name}}` are resolved identically for every runtime.
 
 Runtime adapters own only native mechanics:
 

@@ -56,6 +56,10 @@ export const AgentConfigurationSchema = z
     service_tier: ServiceTierSelectionSchema.optional(),
     env_vars: z.record(z.string(), z.string()).optional(),
     bootstrap_completed: z.boolean().optional(),
+    /** Inject the `<agent_identity>` SOUL/USER/FACT snapshot every turn. Absent = on. */
+    identity_injection_enabled: z.boolean().optional(),
+    /** Built-in Agents only: fall back to the bundled instructions while `instructions` is empty. Absent = on. */
+    bundled_instructions_enabled: z.boolean().optional(),
     scheduler_enabled: z.boolean().optional(),
     scheduler_type: AgentSchedulerTypeSchema.optional(),
     scheduler_cron: z.string().optional(),

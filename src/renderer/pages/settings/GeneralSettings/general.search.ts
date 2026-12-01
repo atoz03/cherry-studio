@@ -110,6 +110,30 @@ export const entries: SettingsSearchEntry[] = [
     groupKey: 'settings.models.context_management.title'
   },
   {
+    anchorId: 'prompt-citations',
+    titleKey: 'settings.models.built_in_prompts.citations',
+    groupKey: 'settings.models.built_in_prompts.title',
+    aliases: ['system prompt', 'citation', '系统提示词', '引用']
+  },
+  {
+    anchorId: 'prompt-current-date',
+    titleKey: 'settings.models.built_in_prompts.current_date',
+    groupKey: 'settings.models.built_in_prompts.title',
+    aliases: ['system prompt', 'date', '系统提示词', '日期']
+  },
+  {
+    anchorId: 'prompt-mcp-instructions',
+    titleKey: 'settings.models.built_in_prompts.mcp_instructions',
+    groupKey: 'settings.models.built_in_prompts.title',
+    aliases: ['system prompt', 'mcp', '系统提示词']
+  },
+  {
+    anchorId: 'prompt-fs-read',
+    titleKey: 'settings.models.built_in_prompts.fs_read',
+    groupKey: 'settings.models.built_in_prompts.title',
+    aliases: ['fs_read', 'tool output', '工具输出']
+  },
+  {
     anchorId: 'agent-language',
     titleKey: 'settings.agent.language.label',
     groupKey: 'settings.general.sections.agent',

@@ -1,3 +1,4 @@
+import { MockUsePreferenceUtils } from '@test-mocks/renderer/usePreference'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -2649,5 +2650,99 @@ describe('edit dialogs', () => {
       body: expect.objectContaining({ name: 'Retry Agent' })
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
+  it('starts a built-in prompts override from the global toggles and saves all four', async () => {
+    MockUsePreferenceUtils.setMultiplePreferenceValues({
+      'chat.prompt_settings.citations.enabled': false,
+      'chat.prompt_settings.current_date.enabled': true,
+      'chat.prompt_settings.mcp_instructions.enabled': true,
+      'chat.prompt_settings.fs_read.enabled': true
+    })
+    try {
+      render(<AssistantEditDialog open resource={ASSISTANT} onOpenChange={vi.fn()} />)
+      selectTab('Model')
+
+      const override = await screen.findByRole('switch', { name: 'library.config.basic.built_in_prompts' })
+      expect(override).not.toBeChecked()
+      expect(screen.getByText('library.config.basic.built_in_prompts_inherited')).toBeVisible()
+
+      fireEvent.click(override)
+      // The override starts from what the globals send today, not from all-on.
+      expect(
+        await screen.findByRole('switch', { name: 'settings.models.built_in_prompts.citations' })
+      ).not.toBeChecked()
+      const fsRead = screen.getByRole('switch', { name: 'settings.models.built_in_prompts.fs_read' })
+      expect(fsRead).toBeChecked()
+      fireEvent.click(fsRead)
+
+      await waitFor(() =>
+        expect(updateAssistantMock).toHaveBeenLastCalledWith({
+          body: {
+            settings: {
+              promptSettings: { citations: false, currentDate: true, mcpInstructions: true, fsRead: false }
+            }
+          }
+        })
+      )
+    } finally {
+      MockUsePreferenceUtils.resetMocks()
+    }
+  })
+
+  it('offers onboarding and the identity snapshot only to Claude Code agents', async () => {
+    const { unmount } = render(<AgentEditDialog open resource={PI_AGENT} onOpenChange={vi.fn()} />)
+    selectTab('Advanced')
+    expect(
+      screen.queryByRole('switch', { name: 'library.config.agent.field.onboarding.label' })
+    ).not.toBeInTheDocument()
+    unmount()
+
+    render(<AgentEditDialog open resource={AGENT} onOpenChange={vi.fn()} />)
+    selectTab('Advanced')
+
+    const onboarding = screen.getByRole('switch', { name: 'library.config.agent.field.onboarding.label' })
+    // No stored flag: onboarding still runs until SOUL.md has content, and the row says so.
+    expect(onboarding).toBeChecked()
+    expect(screen.getByText('library.config.agent.field.onboarding.auto')).toBeVisible()
+    fireEvent.click(onboarding)
+    fireEvent.click(screen.getByRole('switch', { name: 'library.config.agent.field.identity_injection.label' }))
+
+    await waitFor(() =>
+      expect(updateAgentMock).toHaveBeenLastCalledWith({
+        body: { configuration: { bootstrap_completed: true, identity_injection_enabled: false } }
+      })
+    )
+    expect(onboarding).not.toBeChecked()
+    expect(screen.queryByText('library.config.agent.field.onboarding.auto')).not.toBeInTheDocument()
+  })
+
+  it('says when a built-in agent sends its bundled instructions and lets the user opt out', async () => {
+    render(<AgentEditDialog open resource={AGENT} onOpenChange={vi.fn()} />)
+    selectTab('System Prompt')
+    expect(
+      screen.queryByRole('switch', { name: 'library.config.agent.field.bundled_instructions.label' })
+    ).not.toBeInTheDocument()
+    cleanup()
+
+    const builtin: AgentDetail = {
+      ...AGENT,
+      instructions: '',
+      configuration: { ...AGENT.configuration, builtin_role: 'assistant' }
+    }
+    render(<AgentEditDialog open resource={builtin} onOpenChange={vi.fn()} />)
+    selectTab('System Prompt')
+
+    expect(screen.getByText('library.config.agent.field.bundled_instructions.active')).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Prompt editor'), { target: { value: 'My own role' } })
+    expect(screen.getByText('library.config.agent.field.bundled_instructions.overridden')).toBeVisible()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'library.config.agent.field.bundled_instructions.label' }))
+    expect(screen.getByText('library.config.agent.field.bundled_instructions.off')).toBeVisible()
+    await waitFor(() =>
+      expect(updateAgentMock).toHaveBeenLastCalledWith({
+        body: { instructions: 'My own role', configuration: { bundled_instructions_enabled: false } }
+      })
+    )
   })
 })

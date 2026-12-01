@@ -34,6 +34,7 @@ function hooksFor(event: 'PreToolUse' | 'PostToolBatch'): HookCallback[] {
     cwd: '/tmp',
     agentDataPath: '/tmp',
     builtinRole: undefined,
+    identityInjection: true,
     mountedServers: new Set(),
     pluginDirectories: new Map(),
     supportsImages: false

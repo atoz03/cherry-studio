@@ -37,7 +37,7 @@ If you relied on Global Memory in v1:
   - `USER.md` — who the user is (preferences, context)
   - `memory/FACT.md` — durable knowledge and decisions (6+ months)
   - `memory/JOURNAL.jsonl` — append-only event log
-- Loaded into the system prompt at session start; updated by the agent autonomously via `mcp__agent-memory__memory` (FACT/JOURNAL) and Read/Edit tools (SOUL/USER).
+- `SOUL.md`, `USER.md` and `memory/FACT.md` are delivered each turn as the `<agent_identity>` snapshot unless the agent's Identity snapshot switch is off; updated by the agent autonomously via `mcp__agent-memory__memory` (FACT/JOURNAL) and Read/Edit tools (SOUL/USER).
 - Scoped to a single agent. See `src/main/ai/agents/prompt.ts` and `src/main/ai/mcp/servers/agentMemory.ts`.
 
 ### Knowledge Base (Assistant + Agent)

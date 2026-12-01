@@ -10,6 +10,7 @@ import {
   GitBranch,
   Loader2,
   Package,
+  ScrollText,
   Terminal,
   Waypoints,
   Workflow
@@ -156,6 +157,12 @@ const TracePane = lazy(() =>
   import('@renderer/components/chat/trace/TracePane').then((module) => ({ default: module.TracePane }))
 )
 
+const PromptPreviewPane = lazy(() =>
+  import('@renderer/components/chat/panes/PromptPreviewPane').then((module) => ({
+    default: module.PromptPreviewPane
+  }))
+)
+
 /** Any non-ignored entry counts: a directory-only workspace is still browsable by expanding it. */
 function containsEntry(root: TreeDirRoot | null): boolean {
   return (root?.childCount ?? 0) > 0
@@ -281,6 +288,7 @@ interface AgentRightPanelScope {
   previousFlowTab: AgentFlowTab | null
   goBackFlow: () => void
   meta: AgentRightPaneMeta
+  promptPreviewTitle: string
   resourcePane: ResourcePaneConfig | null
   statusTitle: string
   traceTitle: string
@@ -948,6 +956,7 @@ function AgentRightPaneStateProvider({
       previousFlowTab,
       goBackFlow,
       meta,
+      promptPreviewTitle: t('chat.prompt_preview.title'),
       resourcePane,
       statusTitle: t('agent.right_pane.tabs.status'),
       traceTitle: t('trace.label')
@@ -1700,6 +1709,16 @@ function AgentTraceRightPanel({ active, scope }: RightPanelComponentProps<AgentR
   )
 }
 
+function AgentPromptPreviewRightPanel({ active, scope }: RightPanelComponentProps<AgentRightPanelScope>) {
+  const sessionId = scope.meta.sessionId
+  if (!active || !sessionId) return null
+  return (
+    <Suspense fallback={null}>
+      <PromptPreviewPane request={{ sessionId }} />
+    </Suspense>
+  )
+}
+
 function resolveAgentFilesReadiness(scope: AgentRightPanelScope): RightPanelReadiness {
   if (scope.meta.conversationState !== 'ready') return scope.meta.conversationState
   if (scope.filePreviewSelection) return 'ready'
@@ -1715,8 +1734,14 @@ function resolveAgentTraceReadiness(scope: AgentRightPanelScope): RightPanelRead
   return scope.meta.sessionId ? 'ready' : 'unavailable'
 }
 
+function resolveAgentPromptPreviewReadiness(scope: AgentRightPanelScope): RightPanelReadiness {
+  if (scope.meta.conversationState !== 'ready') return scope.meta.conversationState
+  return scope.meta.sessionId ? 'ready' : 'unavailable'
+}
+
 /** Stable capability registry; runtime messages are intentionally absent. */
 const TRACE_PANE_ID = 'trace'
+const PROMPT_PREVIEW_PANE_ID = 'prompt-preview'
 const BROWSER_PANE_ID = 'browser'
 const AGENT_RESOURCE_PANE_CAPABILITY = createResourcePaneCapability<AgentRightPanelScope>({
   instanceKey: 'agent-resources'
@@ -1762,6 +1787,15 @@ const AGENT_RIGHT_PANEL_CAPABILITIES = [
       instanceKey: `session:${scope.meta.sessionId ?? ''}`,
       title: scope.statusTitle,
       readiness: scope.meta.conversationState
+    })
+  },
+  {
+    component: AgentPromptPreviewRightPanel,
+    resolve: (scope) => ({
+      id: PROMPT_PREVIEW_PANE_ID,
+      instanceKey: `session:${scope.meta.sessionId ?? ''}:prompt-preview`,
+      title: scope.promptPreviewTitle,
+      readiness: resolveAgentPromptPreviewReadiness(scope)
     })
   },
   AGENT_TRACE_PANE_CAPABILITY,
@@ -1965,6 +1999,11 @@ const AgentRightPaneShortcuts = memo(function AgentRightPaneShortcuts({
         />
       )}
       <AgentRightPaneStatusShortcut />
+      <RightPanelShortcut
+        tab={PROMPT_PREVIEW_PANE_ID}
+        label={t('chat.prompt_preview.title')}
+        icon={<ScrollText className="size-3.5" />}
+      />
       <RightPanelShortcut tab={TRACE_PANE_ID} label={t('trace.label')} icon={<Waypoints className="size-3.5" />} />
     </>
   )

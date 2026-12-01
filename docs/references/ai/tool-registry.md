@@ -60,7 +60,7 @@ entries:
 | `web` | `web_search`, `web_fetch` | Selected client-side web routes |
 | `kb` | `kb_list`, `kb_search`, `kb_read`, `kb_manage` | At least one in-scope knowledge base |
 | `file` | `read_file` | First-party conversation attachments exist |
-| `fs` | `fs_read` | Persisted/offloaded tool output can be read back |
+| `fs` | `fs_read` | Persisted/offloaded tool output can be read back, with context management and the `fsRead` prompt setting on |
 | `mcp_resource` | `mcp_resource_list`, `mcp_resource_read` | An in-scope MCP resource server exists |
 | `image` | `generate_image` | Assistant opt-in plus a configured painting model |
 

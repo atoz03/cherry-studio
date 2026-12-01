@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { resolveMountedMcpServers } from '@main/ai/agents/builtin/builtinAgentCapabilities'
 import { PromptBuilder } from '@main/ai/agents/prompt'
 import { createAgentMemoryServer } from '@main/ai/mcp/servers/agentMemory'
+import { joinPromptSections } from '@main/ai/runtime/promptSections'
 
 import { createClaudeCodeIdentityHooks } from './claudeCode/identityHooks'
 
@@ -104,7 +105,9 @@ describe('Identity delivered by the native SDKs', () => {
       { type: 'claude-code', configuration: {}, disabledTools: disabled ? ['mcp__agent-memory__memory'] : [] },
       { channelLinked: false }
     )
-    const { context } = await new PromptBuilder().buildPromptParts(root, { bootstrap_completed: true })
+    const context = joinPromptSections(
+      (await new PromptBuilder().buildPromptParts(root, { bootstrap_completed: true })).sections
+    )
     const stream = query({
       prompt: 'Say hello.',
       options: {
@@ -162,7 +165,9 @@ describe('Identity delivered by the native SDKs', () => {
   })
 
   it('refreshes a live Claude query, rehydrates after compaction, and reloads on resume', async () => {
-    const { context } = await new PromptBuilder().buildPromptParts(root, { bootstrap_completed: true })
+    const context = joinPromptSections(
+      (await new PromptBuilder().buildPromptParts(root, { bootstrap_completed: true })).sections
+    )
     const options = {
       cwd: root,
       abortController,

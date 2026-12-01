@@ -352,7 +352,10 @@ describe('buildClaudeCodeSessionSettings', () => {
     mocks.getProxyEnvironment.mockReturnValue({})
     mocks.getPathStatus.mockResolvedValue({ ok: true, kind: 'directory' })
     mocks.ensureAgentDataDirectory.mockImplementation(async (root: string, agentId: string) => path.join(root, agentId))
-    mocks.buildPrompt.mockResolvedValue({ base: { kind: 'native' }, context: 'soul prompt' })
+    mocks.buildPrompt.mockResolvedValue({
+      base: { kind: 'native' },
+      sections: [{ id: 'memories', label: 'Memories', text: 'soul prompt' }]
+    })
     mocks.getAppLanguage.mockReturnValue('en-US')
     mocks.rtkRewrite.mockResolvedValue(null)
     mocks.isWin = false
@@ -2808,6 +2811,30 @@ describe('buildClaudeCodeSessionSettings', () => {
       hookSpecificOutput: { additionalContext: '<agent_identity>Persona B</agent_identity>' }
     })
     expect(await submit()).toEqual({})
+  })
+
+  it('mounts no identity hooks once the Agent turns identity injection off', async () => {
+    mocks.getAgent.mockReturnValue({
+      id: 'agent-1',
+      type: 'claude-code',
+      model: 'anthropic::claude-sonnet',
+      mcps: [],
+      allowedTools: [],
+      disabledTools: [],
+      configuration: { identity_injection_enabled: false }
+    })
+    const session = {
+      id: 'session-1',
+      agentId: 'agent-1',
+      workspace: { type: 'user', path: '/workspace/project' }
+    }
+
+    const settings = await buildClaudeCodeSessionSettings(session as never, {} as never)
+
+    expect(settings.hooks?.SessionStart).toBeUndefined()
+    expect(settings.hooks?.UserPromptSubmit).toBeUndefined()
+    expect(mocks.buildMemoriesSection).not.toHaveBeenCalled()
+    expect(settings.systemPrompt).toMatchObject({ type: 'preset' })
   })
 
   it('wires a PreToolUse steer hook that drains the holder and injects it as additionalContext', async () => {

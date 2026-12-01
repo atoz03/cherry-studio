@@ -51,6 +51,14 @@ vi.mock('../ContextManagementSettings', () => ({
   )
 }))
 
+vi.mock('../BuiltinPromptSettings', () => ({
+  BuiltinPromptSettings: () => (
+    <section>
+      <h2>settings.models.built_in_prompts.title</h2>
+    </section>
+  )
+}))
+
 vi.mock('@renderer/components/SettingsPrimitives', () => ({
   SettingDivider: () => <hr />,
   SettingDescription: ({ children }: { children: ReactNode }) => <p>{children}</p>,

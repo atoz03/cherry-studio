@@ -1,4 +1,4 @@
-import { Activity, GitBranch, Globe } from 'lucide-react'
+import { Activity, GitBranch, Globe, ScrollText } from 'lucide-react'
 import type { PropsWithChildren } from 'react'
 import { createContext, lazy, Suspense, use, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +31,12 @@ const TracePane = lazy(() =>
   import('@renderer/components/chat/trace/TracePane').then((module) => ({ default: module.TracePane }))
 )
 
+const PromptPreviewPane = lazy(() =>
+  import('@renderer/components/chat/panes/PromptPreviewPane').then((module) => ({
+    default: module.PromptPreviewPane
+  }))
+)
+
 interface TopicRightPaneMeta {
   topicId?: string
   topicName?: string
@@ -46,6 +52,7 @@ interface TopicRightPanelScope extends TopicRightPaneMeta {
   browserTitle: string
   branchTitle: string
   developerMode: boolean
+  promptPreviewTitle: string
   resourcePane: ResourcePaneConfig | null
   traceTitle: string
 }
@@ -175,8 +182,18 @@ function TopicTraceRightPanel({ active, scope }: RightPanelComponentProps<TopicR
   )
 }
 
+function TopicPromptPreviewRightPanel({ active, scope }: RightPanelComponentProps<TopicRightPanelScope>) {
+  if (!active || !scope.topicId) return null
+  return (
+    <Suspense fallback={null}>
+      <PromptPreviewPane request={{ topicId: scope.topicId }} />
+    </Suspense>
+  )
+}
+
 /** Stable capability declarations; catalog order is the fallback order. */
 const TRACE_PANE_ID = 'trace'
+const PROMPT_PREVIEW_PANE_ID = 'prompt-preview'
 const TOPIC_RESOURCE_PANE_CAPABILITY = createResourcePaneCapability<TopicRightPanelScope>()
 const TOPIC_TRACE_PANE_CAPABILITY = {
   component: TopicTraceRightPanel,
@@ -207,6 +224,15 @@ const TOPIC_RIGHT_PANEL_CAPABILITIES = [
       title: scope.browserTitle,
       readiness: scope.topicId ? 'ready' : 'unavailable',
       canMaximize: true
+    })
+  },
+  {
+    component: TopicPromptPreviewRightPanel,
+    resolve: (scope) => ({
+      id: PROMPT_PREVIEW_PANE_ID,
+      instanceKey: `prompt-preview:${scope.topicId ?? 'unavailable'}`,
+      title: scope.promptPreviewTitle,
+      readiness: scope.topicId ? 'ready' : 'unavailable'
     })
   },
   TOPIC_TRACE_PANE_CAPABILITY
@@ -246,6 +272,7 @@ function TopicRightPaneProvider({
       developerMode: enableDeveloperMode,
       browserTitle: t('settings.browser.title'),
       branchTitle: t('chat.message.flow.title'),
+      promptPreviewTitle: t('chat.prompt_preview.title'),
       traceTitle: t('trace.label')
     }),
     [enableDeveloperMode, resourcePane, t, topicId, topicName, traceId]
@@ -287,6 +314,11 @@ function TopicRightPaneShortcuts({ browserEnabled = true }: { browserEnabled?: b
         <RightPanelShortcut tab="browser" label={t('settings.browser.title')} icon={<Globe className="size-3.5" />} />
       )}
       <RightPanelShortcut tab="branch" label={t('chat.message.flow.title')} icon={<GitBranch className="size-3.5" />} />
+      <RightPanelShortcut
+        tab={PROMPT_PREVIEW_PANE_ID}
+        label={t('chat.prompt_preview.title')}
+        icon={<ScrollText className="size-3.5" />}
+      />
       <RightPanelShortcut tab={TRACE_PANE_ID} label={t('trace.label')} icon={<Activity className="size-3.5" />} />
     </>
   )

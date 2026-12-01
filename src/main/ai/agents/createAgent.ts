@@ -15,7 +15,11 @@ export async function createAgent(request: CreateAgentCommand) {
   await createAgentDataDirectory(agentsDataRoot, agentId)
 
   try {
-    const agent = agentService.createAgentWithId(agentId, request)
+    // Onboarding is opt-in: a new Agent skips the bootstrap prompt unless the request asks for it.
+    const agent = agentService.createAgentWithId(agentId, {
+      ...request,
+      configuration: { bootstrap_completed: true, ...request.configuration }
+    })
     // Wait for the creation event’s provisioning; failure remains non-fatal and per-agent.
     try {
       await application.get('AgentJobsService').waitForHeartbeat(agent.id)

@@ -1,10 +1,13 @@
 import { loggerService } from '@logger'
-import { loadBuiltinAgentDefinition, provisionBuiltinAgent } from '@main/ai/agents/builtin/BuiltinAgentProvisioner'
+import { loadBuiltinAgentDefinition } from '@main/ai/agents/builtin/BuiltinAgentProvisioner'
 import { type AgentPromptBase, PromptBuilder } from '@main/ai/agents/prompt'
 import { getEffectiveAgentLanguage } from '@main/ai/utils/agentLanguage'
 import { replacePromptVariables } from '@main/utils/prompt'
 import { REPORT_ARTIFACTS_TOOL_NAME } from '@shared/ai/builtinTools'
+import type { PromptSection } from '@shared/ai/promptPreview'
 import type { AgentEntity } from '@shared/data/api/schemas/agents'
+
+import { joinPromptSections, toPromptSections } from './promptSections'
 
 const logger = loggerService.withContext('AgentPrompt')
 const MINIMAL_CHERRY_ASSISTANT_INSTRUCTIONS =
@@ -29,6 +32,8 @@ When you finish producing the file(s) the user asked for, call the \`${REPORT_AR
 
 export interface AgentRuntimePrompt {
   base: AgentPromptBase
+  /** Cherry-owned sections in send order; `append` is their joined text. */
+  sections: PromptSection[]
   append: string
 }
 
@@ -42,11 +47,18 @@ export interface BuildAgentRuntimePromptOptions {
   /** Materialized effective language; when omitted the preference is read live. */
   effectiveLanguage?: string | null
   mcpInstructions?: string
+  /** `report_artifacts` reaches the model; its guidance is sent only then. */
+  reportArtifacts: boolean
+  /** The memory tool is mounted; the Memories rules (with their local paths) are sent only then. */
+  memories: boolean
 }
 
 const promptBuilder = new PromptBuilder()
 
-/** Materialize Cherry-owned prompt policy once; runtime adapters only map base/append into their SDK. */
+/**
+ * Materialize Cherry-owned prompt policy once; runtime adapters only map base/append into their SDK.
+ * Read-only: callers provision built-in Agent files first when a real session needs them.
+ */
 export async function buildAgentRuntimePrompt({
   workspacePath,
   agentDataPath,
@@ -54,20 +66,21 @@ export async function buildAgentRuntimePrompt({
   citationsGuidance,
   customBaseContext,
   effectiveLanguage,
-  mcpInstructions
+  mcpInstructions,
+  reportArtifacts,
+  memories
 }: BuildAgentRuntimePromptOptions): Promise<AgentRuntimePrompt> {
   const builtinRole = agent.configuration?.builtin_role as string | undefined
   const isAssistant = builtinRole === 'assistant'
   let instructions = agent.instructions
 
-  if (builtinRole && !instructions?.trim()) {
+  if (builtinRole && agent.configuration?.bundled_instructions_enabled !== false && !instructions?.trim()) {
     instructions = loadBuiltinAgentDefinition(builtinRole)?.instructions
     if (!instructions && isAssistant) {
       logger.error('Builtin Cherry Assistant definition missing; using minimal fallback instructions')
       instructions = MINIMAL_CHERRY_ASSISTANT_INSTRUCTIONS
     }
   }
-  if (builtinRole) await provisionBuiltinAgent(agentDataPath, builtinRole)
 
   const resolvedInstructions = instructions?.trim()
     ? await replacePromptVariables(instructions, agent.modelName ?? undefined)
@@ -81,20 +94,22 @@ export async function buildAgentRuntimePrompt({
   )
 
   // Stable prefix first for prompt-cache sharing; deferential language stays last so persona/workspace win.
-  const append = [
-    hasAgentInstructions ? AGENT_INSTRUCTION_PRECEDENCE_PROMPT : undefined,
-    REPORT_ARTIFACTS_PROMPT,
-    hasAgentInstructions ? buildAgentInstructionsSection(resolvedInstructions) : undefined,
-    parts.context,
-    parts.base.kind === 'custom' ? customBaseContext : undefined,
-    citationsGuidance,
-    mcpInstructions,
-    getLanguageInstruction(agent, effectiveLanguage)
+  const sections = [
+    ...toPromptSections([
+      ['instruction_precedence', hasAgentInstructions ? AGENT_INSTRUCTION_PRECEDENCE_PROMPT : undefined],
+      ['report_artifacts', reportArtifacts ? REPORT_ARTIFACTS_PROMPT : undefined],
+      ['agent_instructions', hasAgentInstructions ? buildAgentInstructionsSection(resolvedInstructions) : undefined]
+    ]),
+    ...parts.sections.filter((section) => memories || section.id !== 'memories'),
+    ...toPromptSections([
+      ['workspace', parts.base.kind === 'custom' ? customBaseContext : undefined],
+      ['citations', citationsGuidance],
+      ['mcp_instructions', mcpInstructions],
+      ['language', getLanguageInstruction(agent, effectiveLanguage)]
+    ])
   ]
-    .filter(Boolean)
-    .join('\n\n')
 
-  return { base: parts.base, append }
+  return { base: parts.base, sections, append: joinPromptSections(sections) }
 }
 
 function buildAgentInstructionsSection(instructions: string): string {

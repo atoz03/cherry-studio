@@ -400,6 +400,55 @@ describe('context-management override (P2-D)', () => {
   })
 })
 
+describe('built-in prompts override', () => {
+  it('follows the globals until an override is stored', () => {
+    expect(initialAssistantFormState(createAssistant()).promptOverrideEnabled).toBe(false)
+    const stored = createAssistant({
+      settings: { ...DEFAULT_ASSISTANT_SETTINGS, promptSettings: { citations: false, fsRead: false } }
+    })
+    expect(initialAssistantFormState(stored)).toMatchObject({
+      promptOverrideEnabled: true,
+      promptCitations: false,
+      promptCurrentDate: true,
+      promptFsRead: false
+    })
+  })
+
+  it('writes every toggle while the override is on and null once it is off', () => {
+    const assistant = createAssistant()
+    const baseline = initialAssistantFormState(assistant)
+    const on = { ...baseline, promptOverrideEnabled: true, promptMcpInstructions: false }
+
+    expect(diffAssistantUpdate(on, baseline, assistant)?.dto.settings?.promptSettings).toEqual({
+      citations: true,
+      currentDate: true,
+      mcpInstructions: false,
+      fsRead: true
+    })
+
+    const storedAssistant = createAssistant({
+      settings: { ...DEFAULT_ASSISTANT_SETTINGS, promptSettings: { citations: false } }
+    })
+    const storedBaseline = initialAssistantFormState(storedAssistant)
+    const off = { ...storedBaseline, promptOverrideEnabled: false }
+    expect(diffAssistantUpdate(off, storedBaseline, storedAssistant)?.dto.settings?.promptSettings).toBeNull()
+  })
+
+  it('does not PATCH toggles edited while the override is off', () => {
+    const baseline = initialAssistantFormState(createAssistant())
+    const form = { ...baseline, promptCitations: false }
+    expect(diffAssistantUpdate(form, baseline, createAssistant())).toBeNull()
+  })
+
+  it('produces a PATCH the assistant schema accepts', () => {
+    const baseline = initialAssistantFormState(createAssistant())
+    const form = { ...baseline, promptOverrideEnabled: true, promptCurrentDate: false }
+    const dto = diffAssistantUpdate(form, baseline, createAssistant())?.dto
+
+    expect(UpdateAssistantSchema.safeParse(dto).success).toBe(true)
+  })
+})
+
 describe('diffAssistantSaveIntent', () => {
   it('wraps update diffs for the edit dialog save handler', () => {
     const assistant = createAssistant({ groupId: '11111111-1111-4111-8111-111111111111' })

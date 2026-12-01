@@ -49,10 +49,21 @@ describe('createAgent', () => {
       name: 'Test'
     })
     expect(createAgentDataDirectory).toHaveBeenCalledWith('/tmp/agents', '11111111-1111-4111-8111-111111111111')
-    expect(createAgentWithId).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', request)
+    expect(createAgentWithId).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      expect.objectContaining(request)
+    )
     expect(createAgentDataDirectory.mock.invocationCallOrder[0]).toBeLessThan(
       createAgentWithId.mock.invocationCallOrder[0]
     )
+  })
+
+  it('skips onboarding for a new Agent unless the request asks for it', async () => {
+    const skipped = await createAgent(request)
+    const requested = await createAgent({ ...request, configuration: { bootstrap_completed: false } })
+
+    expect(skipped.configuration).toMatchObject({ bootstrap_completed: true })
+    expect(requested.configuration).toMatchObject({ bootstrap_completed: false })
   })
 
   it('removes the provisioned directory when the database write fails', async () => {

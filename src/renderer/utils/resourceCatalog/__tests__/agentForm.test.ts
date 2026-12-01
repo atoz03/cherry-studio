@@ -337,3 +337,36 @@ describe('agent reply language tri-state', () => {
     expect(diffAgentUpdate(baseline, next)).toBeNull()
   })
 })
+
+describe('built-in prompt switches', () => {
+  it('reads absent flags as identity and bundled instructions on, onboarding automatic', () => {
+    const state = buildInitialAgentFormState(createAgent())
+
+    expect(state.identityInjectionEnabled).toBe(true)
+    expect(state.bundledInstructionsEnabled).toBe(true)
+    expect(state.bootstrapCompleted).toBeUndefined()
+  })
+
+  it('writes each switch as its own configuration key', () => {
+    const baseline = buildInitialAgentFormState(createAgent({ configuration: { bootstrap_completed: true } }))
+    const next = {
+      ...baseline,
+      bootstrapCompleted: false,
+      identityInjectionEnabled: false,
+      bundledInstructionsEnabled: false
+    }
+
+    expect(diffAgentUpdate(baseline, next)?.dto.configuration).toEqual({
+      bootstrap_completed: false,
+      identity_injection_enabled: false,
+      bundled_instructions_enabled: false
+    })
+  })
+
+  it('leaves the onboarding flag unset until the user picks a side', () => {
+    const baseline = buildInitialAgentFormState(createAgent())
+    const next = { ...baseline, identityInjectionEnabled: false }
+
+    expect(diffAgentUpdate(baseline, next)?.dto.configuration).toEqual({ identity_injection_enabled: false })
+  })
+})

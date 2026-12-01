@@ -13,11 +13,13 @@ import * as z from 'zod'
 import { generateText as aiCoreGenerateText } from '@cherrystudio/ai-core'
 import { FS_READ_TOOL_NAME } from '@shared/ai/builtinTools'
 import { ENDPOINT_TYPE, type EndpointType, MODEL_CAPABILITY, SERVER_TOOL } from '@shared/data/types/model'
+import { DEFAULT_PROMPT_SETTINGS } from '@shared/data/types/promptSettings'
 
 import { makeAssistant, makeModel, makeProvider } from '../../../../__tests__/fixtures'
 import { createDashScopeProvider } from '../../../../provider/custom/dashscope/dashscopeProvider'
 
 const CONVERSATION = { id: 'conversation-1', topicId: 'topic-1' }
+import { createAutomationReplToolEntries } from '../../../../tools/adapters/aiSdk/builtin/AutomationReplTools'
 import { createBrowserToolEntries } from '../../../../tools/adapters/aiSdk/builtin/BrowserTools'
 import { createFsReadToolEntry } from '../../../../tools/adapters/aiSdk/builtin/FsReadTool'
 import type { RequestContext } from '../../../../tools/adapters/aiSdk/context'
@@ -69,6 +71,7 @@ const {
   applyResponsesInstructions,
   buildAgentParams,
   composeStopWhen,
+  resolveRequestToolsAndPrompt,
   resolveToolCallLimit,
   resolveTools
 } = await import('../buildAgentParams')
@@ -2306,7 +2309,7 @@ describe('composeStopWhen', () => {
     expect(composeStopWhen(base, [feature])).toEqual([base, feature])
   })
 
-  it('falls back to the SDK default step cap when a feature contributes without an assistant base', async () => {
+  it('falls back to the default step cap when a feature contributes without an assistant base', async () => {
     const feature = cond()
     const result = composeStopWhen(undefined, [feature])
 
@@ -2314,9 +2317,9 @@ describe('composeStopWhen', () => {
     const conditions = result as StopCondition<ToolSet>[]
     expect(conditions).toHaveLength(2)
     expect(conditions[1]).toBe(feature)
-    // The injected fallback caps the tool loop at the SDK default of 20 steps.
-    expect(await conditions[0]({ steps: new Array(20) })).toBe(true)
-    expect(await conditions[0]({ steps: new Array(19) })).toBe(false)
+    // The injected fallback caps the tool loop at 200 steps, above the SDK's own default of 20.
+    expect(await conditions[0]({ steps: new Array(200) })).toBe(true)
+    expect(await conditions[0]({ steps: new Array(199) })).toBe(false)
   })
 })
 
@@ -2326,12 +2329,12 @@ describe('resolveToolCallLimit', () => {
   })
 
   it('retains the effective default cap for assistant-less and disabled-limit requests', () => {
-    expect(resolveToolCallLimit(undefined)).toBe(20)
-    expect(resolveToolCallLimit(makeAssistant({ settings: { enableMaxToolCalls: false, maxToolCalls: 7 } }))).toBe(100)
+    expect(resolveToolCallLimit(undefined)).toBe(200)
+    expect(resolveToolCallLimit(makeAssistant({ settings: { enableMaxToolCalls: false, maxToolCalls: 7 } }))).toBe(200)
   })
 
   it('falls back when the configured limit is outside the supported range', () => {
-    expect(resolveToolCallLimit(makeAssistant({ settings: { maxToolCalls: 1001 } }))).toBe(100)
+    expect(resolveToolCallLimit(makeAssistant({ settings: { maxToolCalls: 1001 } }))).toBe(200)
   })
 
   it('accepts a limit above the previous 100-round ceiling', () => {
@@ -2638,5 +2641,122 @@ describe('assistant browser tool selection', () => {
         .sort()
     )
     expect(getDeferredToolsSystemPrompt(enabled.deferredEntries)).toMatch(/<namespace name="browser" count="\d+"\/>/)
+  })
+})
+
+describe('automation tools follow the browser switch', () => {
+  beforeEach(() => {
+    for (const entry of createAutomationReplToolEntries()) registry.register(entry)
+  })
+  afterEach(() => {
+    for (const entry of createAutomationReplToolEntries()) registry.deregister(entry.name)
+  })
+
+  async function automationToolNames(enableBrowser: boolean, browserControl: boolean | null) {
+    preferenceGetMock.mockImplementation((key: string) =>
+      key === 'app.browser.agent_control.enabled' ? browserControl : null
+    )
+    const { tools, deferredEntries } = await resolveTools(
+      { conversation: CONVERSATION },
+      makeAssistant({ settings: { enableBrowser } }),
+      makeModel(),
+      false,
+      []
+    )
+    return [...Object.keys(tools ?? {}), ...deferredEntries.map((entry) => entry.name)]
+      .filter((name) => name.startsWith('automation_repl'))
+      .sort()
+  }
+
+  it('sends neither automation tool unless browser control and the assistant both allow it', async () => {
+    expect(await automationToolNames(true, false)).toEqual([])
+    expect(await automationToolNames(true, null)).toEqual([])
+    expect(await automationToolNames(false, true)).toEqual([])
+    expect(await automationToolNames(true, true)).toEqual(['automation_repl', 'automation_repl_reset'])
+  })
+})
+
+describe('built-in prompt toggles', () => {
+  const functionCallingModel = () => makeModel({ capabilities: [MODEL_CAPABILITY.FUNCTION_CALL], apiModelId: 'model' })
+
+  it('leaves the MCP server guidance out when the user opts out of it', async () => {
+    const server = { id: 'docs', name: 'Documents', isActive: true, disabledTools: [], disabledAutoApproveTools: [] }
+    const toolId = 'mcp__docs__read'
+    listMcpServers.mockReturnValue({ items: [server] })
+    listMcpTools.mockReturnValue([
+      { id: toolId, name: 'read', serverId: 'docs', serverName: 'Documents', inputSchema: { type: 'object' } }
+    ])
+    getMcpInstructions.mockReturnValue({
+      serverId: 'docs',
+      serverName: 'docs',
+      text: 'SERVER_GUIDANCE',
+      truncated: false
+    })
+    try {
+      const resolve = (mcpInstructions: boolean, system?: string) =>
+        resolveRequestToolsAndPrompt({
+          request: { conversation: CONVERSATION, mcpToolIds: [toolId], system },
+          provider: makeProvider(),
+          model: functionCallingModel(),
+          assistant: makeAssistant({ prompt: 'USER_SYSTEM_PROMPT' }),
+          endpointType: undefined,
+          promptSettings: { ...DEFAULT_PROMPT_SETTINGS, mcpInstructions },
+          hasFileAttachments: false,
+          hasPersistedOutputs: false,
+          canOffloadToolOutputs: false
+        })
+      const text = async (result: ReturnType<typeof resolve>) =>
+        (await result).systemSections.map((section) => section.text).join('\n\n')
+
+      expect(await text(resolve(true))).toContain('SERVER_GUIDANCE')
+      const off = await resolve(false)
+      expect(off.systemSections.map((section) => section.id)).toEqual(['assistant_prompt'])
+      expect(off.tools).toHaveProperty(toolId)
+      expect(await text(resolve(false, 'REQUEST_SYSTEM'))).toBe('REQUEST_SYSTEM')
+    } finally {
+      registry.deregister(toolId)
+    }
+  })
+
+  describe('fs_read', () => {
+    beforeEach(() => {
+      registry.register(createFsReadToolEntry())
+      resolveProviderAiSdkConfigMock.mockResolvedValue({
+        config: { providerId: 'openai-compatible', providerSettings: {} },
+        credentialReceipt: { attribution: 'unknown' }
+      })
+      preferenceGetMock.mockImplementation((key: string) => (key === 'chat.context_settings.enabled' ? true : null))
+    })
+    afterEach(() => registry.deregister(FS_READ_TOOL_NAME))
+
+    const build = (settings: NonNullable<Parameters<typeof makeAssistant>[0]>['settings']) =>
+      buildAgentParams({
+        request: {
+          conversation: CONVERSATION,
+          retainedContext: { fileAttachments: [], persistedOutputPaths: new Set(['/blobs/output-1.txt']) }
+        },
+        signal: undefined,
+        provider: makeProvider(),
+        model: functionCallingModel(),
+        assistant: makeAssistant({ settings })
+      })
+
+    it('mounts fs_read for earlier offloaded output only while it is enabled', async () => {
+      expect((await build({})).tools).toHaveProperty(FS_READ_TOOL_NAME)
+      expect((await build({ promptSettings: { fsRead: false } })).tools?.[FS_READ_TOOL_NAME]).toBeUndefined()
+    })
+
+    it('follows the global preference when the assistant does not override it', async () => {
+      preferenceGetMock.mockImplementation((key: string) =>
+        key === 'chat.context_settings.enabled' ? true : key === 'chat.prompt_settings.fs_read.enabled' ? false : null
+      )
+      expect((await build({})).tools?.[FS_READ_TOOL_NAME]).toBeUndefined()
+      expect((await build({ promptSettings: { fsRead: true } })).tools).toHaveProperty(FS_READ_TOOL_NAME)
+    })
+
+    it('does not mount fs_read while context offload is off', async () => {
+      preferenceGetMock.mockReturnValue(null)
+      expect((await build({})).tools?.[FS_READ_TOOL_NAME]).toBeUndefined()
+    })
   })
 })

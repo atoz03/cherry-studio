@@ -69,6 +69,8 @@ export interface ClaudeCodeHookContext {
   agentDataPath: string
   /** Static per-session agent facts consumed by the guard table's `appliesTo` scoping. */
   builtinRole: string | undefined
+  /** Deliver the `<agent_identity>` snapshot on SessionStart / UserPromptSubmit. */
+  identityInjection: boolean
   /** Cherry-owned MCP servers mounted for this session. */
   mountedServers: ReadonlySet<string>
   /** Loaded plugin directories by manifest name; indexed once per session. */
@@ -301,7 +303,7 @@ export function buildClaudeCodeHooks(ctx: ClaudeCodeHookContext): ClaudeCodeSett
   }
 
   return {
-    ...createClaudeCodeIdentityHooks(agentDataPath),
+    ...(ctx.identityInjection ? createClaudeCodeIdentityHooks(agentDataPath) : {}),
     PreToolUse: [{ hooks: [toolGuardHook, skillDependencyAdvisoryHook, rtkRewriteHook, steerHook] }],
     PostToolUse: [{ hooks: [postToolTimingHook, bashOutcomeHook] }],
     PostToolUseFailure: [{ hooks: [postToolTimingHook, bashOutcomeHook] }],

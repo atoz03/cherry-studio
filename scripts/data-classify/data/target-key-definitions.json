@@ -22,7 +22,7 @@
     {
       "targetKey": "app.browser.agent_control.enabled",
       "type": "boolean",
-      "defaultValue": true,
+      "defaultValue": false,
       "status": "classified",
       "description": "Allow agents to control their visible browser pane (v2 new feature, no v1 source)"
     },
@@ -435,6 +435,34 @@
       "defaultValue": 80,
       "status": "classified",
       "description": "Percent of the model input room at which history is compacted (v2 新增，非迁移)"
+    },
+    {
+      "targetKey": "chat.prompt_settings.citations.enabled",
+      "type": "boolean",
+      "defaultValue": true,
+      "status": "classified",
+      "description": "Send the <citations> guidance block while web search or knowledge-base tools are active (v2 new feature, no v1 source)"
+    },
+    {
+      "targetKey": "chat.prompt_settings.current_date.enabled",
+      "type": "boolean",
+      "defaultValue": true,
+      "status": "classified",
+      "description": "Send the <current-date> block while web search is active (v2 new feature, no v1 source)"
+    },
+    {
+      "targetKey": "chat.prompt_settings.mcp_instructions.enabled",
+      "type": "boolean",
+      "defaultValue": true,
+      "status": "classified",
+      "description": "Send connected MCP servers' instructions to the model (v2 new feature, no v1 source)"
+    },
+    {
+      "targetKey": "chat.prompt_settings.fs_read.enabled",
+      "type": "boolean",
+      "defaultValue": true,
+      "status": "classified",
+      "description": "Offer the fs_read tool and offload oversized tool output to files it can read back; off keeps tool output inline (v2 new feature, no v1 source)"
     },
     {
       "targetKey": "topic.tab.display_mode",
