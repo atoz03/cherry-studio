@@ -8,12 +8,14 @@ import {
   mockUseQuery,
   mockUseWriteCache
 } from '@test-mocks/renderer/useDataApi'
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { dataApiService } from '@data/DataApiService'
 import type { Topic } from '@renderer/types/topic'
 import { DataApiErrorFactory } from '@shared/data/api/errors'
+import type { MergeTopicsDto } from '@shared/data/api/schemas/topics'
+import type { DataApiDataChangeEffect } from '@shared/data/api/types'
 import type { Topic as ApiTopic } from '@shared/data/types/topic'
 
 import {
@@ -210,7 +212,7 @@ describe('useTopics', () => {
       query: undefined,
       limit: 200,
       enabled: undefined,
-      swrOptions: { revalidateAll: false, revalidateFirstPage: false }
+      swrOptions: expect.objectContaining({ revalidateAll: false, revalidateFirstPage: false })
     })
   })
 
@@ -233,7 +235,7 @@ describe('useTopics', () => {
       query: undefined,
       limit: 200,
       enabled: undefined,
-      swrOptions: { revalidateAll: true, revalidateFirstPage: false }
+      swrOptions: expect.objectContaining({ revalidateAll: true, revalidateFirstPage: false })
     })
   })
 
@@ -244,18 +246,8 @@ describe('useTopics', () => {
       query: undefined,
       limit: 50,
       enabled: undefined,
-      swrOptions: { revalidateAll: false, revalidateFirstPage: true }
+      swrOptions: expect.objectContaining({ revalidateAll: false, revalidateFirstPage: true })
     })
-  })
-
-  it('converges the topic list for every notification regardless of entity hints', () => {
-    renderHook(() => useTopics())
-    const mutate = mockUseInfiniteQuery.mock.results.at(-1)?.value.mutate
-    const listener = mockUseDataChange.mock.calls.at(-1)?.[1]
-
-    listener?.([{ endpoint: '/topics', kind: 'projection', entityIds: [] }])
-
-    expect(mutate).toHaveBeenCalled()
   })
 
   it('does not revalidate previously loaded pages while the load-all chain grows', () => {
@@ -342,6 +334,136 @@ describe('useTopics', () => {
 
     expect(result.current.topics[0]).not.toBe(reorderedTopics[0])
     expect(result.current.topics[1]).toBe(reorderedTopics[1])
+  })
+})
+
+describe('useTopics data changes', () => {
+  const topicA = createApiTopic({ id: 'topic-a', name: 'Topic A', orderKey: 'a0' })
+  const topicB = createApiTopic({ id: 'topic-b', name: 'Topic B', orderKey: 'a1' })
+  const renamedA = { ...topicA, name: 'Renamed A', lastActivityAt: '2026-02-01T00:00:00.000Z' }
+  const renamedB = { ...topicB, name: 'Renamed B' }
+  const projection = (id: string): DataApiDataChangeEffect => ({
+    endpoint: '/topics',
+    kind: 'projection',
+    entityIds: [id]
+  })
+
+  beforeEach(() => {
+    MockDataApiUtils.resetMocks()
+    MockUseDataApiUtils.resetMocks()
+    vi.clearAllMocks()
+  })
+
+  function renderTopicList(q?: string) {
+    MockUseDataApiUtils.seedInfiniteQuery('/topics', [{ items: [topicA, topicB] }], {
+      query: q ? { q } : undefined,
+      limit: 50
+    })
+    const view = renderHook(() => useTopics({ q }))
+    return {
+      ...view,
+      mutate: mockUseInfiniteQuery.mock.results.at(-1)?.value.mutate as Mock,
+      emit: (effects: DataApiDataChangeEffect[]) => act(() => mockUseDataChange.mock.calls.at(-1)?.[1](effects))
+    }
+  }
+
+  function deferTopicFetch() {
+    let resolve!: (value: { items: ApiTopic[] }) => void
+    vi.mocked(dataApiService.get).mockImplementationOnce(
+      () => new Promise((resolvePromise) => (resolve = resolvePromise)) as never
+    )
+    return (items: ApiTopic[]) => act(async () => resolve({ items }))
+  }
+
+  it('re-reads only the changed topics and patches them in place', async () => {
+    vi.mocked(dataApiService.get).mockResolvedValueOnce({ items: [renamedA] })
+    const { result, mutate, emit } = renderTopicList()
+
+    emit([
+      projection('topic-a'),
+      { endpoint: '/topics', kind: 'order', dimension: 'lastActivityAt', entityIds: ['topic-a'] }
+    ])
+
+    await waitFor(() => expect(result.current.topics).toEqual([renamedA, topicB]))
+    expect(dataApiService.get).toHaveBeenCalledExactlyOnceWith('/topics', { query: { ids: ['topic-a'], limit: 1 } })
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, DataApiDataChangeEffect]>([
+    ['topics may have been added or removed', { endpoint: '/topics', kind: 'membership', entityIds: ['topic-a'] }],
+    ['pinned rows moved', { endpoint: '/topics', kind: 'order', dimension: 'pinned', entityIds: ['topic-a'] }],
+    ['the changed topic is not loaded', projection('topic-z')],
+    ['the change names no topic', { endpoint: '/topics', kind: 'projection', entityIds: [] }]
+  ])('refetches the whole list when %s', (_, effect) => {
+    const { mutate, emit } = renderTopicList()
+
+    emit([effect])
+
+    expect(mutate).toHaveBeenCalledExactlyOnceWith()
+    expect(dataApiService.get).not.toHaveBeenCalled()
+  })
+
+  it('refetches the whole list when a patched topic left the search results', async () => {
+    vi.mocked(dataApiService.get).mockResolvedValueOnce({ items: [] })
+    const { result, mutate, emit } = renderTopicList('topic')
+
+    emit([projection('topic-a')])
+
+    await waitFor(() => expect(mutate).toHaveBeenCalledExactlyOnceWith())
+    expect(dataApiService.get).toHaveBeenCalledWith('/topics', { query: { q: 'topic', ids: ['topic-a'], limit: 1 } })
+    expect(result.current.topics).toEqual([topicA, topicB])
+  })
+
+  it('keeps one request in flight and folds a burst into the next one', async () => {
+    const resolveFirst = deferTopicFetch()
+    vi.mocked(dataApiService.get).mockResolvedValueOnce({ items: [renamedB, renamedA] })
+    const { result, emit } = renderTopicList()
+
+    emit([projection('topic-a')])
+    emit([projection('topic-b')])
+    emit([projection('topic-a')])
+    expect(dataApiService.get).toHaveBeenCalledTimes(1)
+
+    await resolveFirst([{ ...topicA, name: 'Intermediate' }])
+
+    await waitFor(() => expect(result.current.topics).toEqual([renamedA, renamedB]))
+    expect(dataApiService.get).toHaveBeenCalledTimes(2)
+    expect(dataApiService.get).toHaveBeenLastCalledWith('/topics', { query: { ids: ['topic-b', 'topic-a'], limit: 2 } })
+  })
+
+  it('drops a patch that raced a full refetch', async () => {
+    const resolveStale = deferTopicFetch()
+    vi.mocked(dataApiService.get).mockResolvedValueOnce({ items: [renamedB] })
+    const { result, mutate, emit } = renderTopicList()
+
+    emit([projection('topic-a')])
+    emit([{ endpoint: '/topics', kind: 'membership' }])
+    await resolveStale([{ ...topicA, name: 'Stale' }])
+    emit([projection('topic-b')])
+
+    await waitFor(() => expect(result.current.topics[1]).toEqual(renamedB))
+    expect(result.current.topics[0]).toEqual(topicA)
+    expect(mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches once when a patch write made SWR discard an overlapping refetch', async () => {
+    vi.mocked(dataApiService.get).mockResolvedValueOnce({ items: [renamedA] })
+    const { result, mutate, emit } = renderTopicList()
+    const discard = () =>
+      act(() => {
+        mockUseInfiniteQuery.mock.calls.at(-1)?.[1]?.swrOptions?.onDiscarded?.('/topics')
+      })
+
+    // Superseded by a newer refetch: that one still lands, so nothing to recover.
+    discard()
+    expect(mutate).not.toHaveBeenCalled()
+
+    emit([projection('topic-a')])
+    await waitFor(() => expect(result.current.topics[0]).toEqual(renamedA))
+    discard()
+    discard()
+
+    expect(mutate).toHaveBeenCalledExactlyOnceWith()
   })
 })
 
@@ -474,6 +596,33 @@ describe('useTopicMutations', () => {
     expect(mockIpcRequest).toHaveBeenCalledWith('trash.topic.archive', { topicIds: ['topic-a', 'topic-b'] })
     expect(mockCloseConversationTabs).toHaveBeenCalledWith('assistants', response.deletedIds)
     expect(deleted).toBe(response)
+  })
+
+  it('permanently deletes selected topics and closes their tabs', async () => {
+    const response = { deletedIds: ['topic-a', 'topic-b'], deletedCount: 2 }
+    mockIpcRequest.mockResolvedValue(response)
+
+    const { result } = renderHook(() => useTopicMutations())
+    const deleted = await act(async () => result.current.deleteTopicsPermanently(['topic-a', 'topic-b']))
+
+    expect(mockIpcRequest).toHaveBeenCalledWith('trash.topic.delete_permanently', { topicIds: ['topic-a', 'topic-b'] })
+    expect(mockCloseConversationTabs).toHaveBeenCalledWith('assistants', response.deletedIds)
+    expect(deleted).toBe(response)
+  })
+
+  it('merges topics, refreshes the target and closes the merged-away tabs', async () => {
+    const response = { topic: createApiTopic({ id: 'topic-a' }), mergedIds: ['topic-b'] }
+    mockIpcRequest.mockResolvedValue(response)
+    const dto: MergeTopicsDto = { targetId: 'topic-a', sourceIds: ['topic-b'], order: 'chronological', divider: true }
+
+    const { result } = renderHook(() => useTopicMutations())
+    const invalidate = mockUseInvalidateCache.mock.results.at(-1)?.value as Mock
+    const merged = await act(async () => result.current.mergeTopics(dto))
+
+    expect(mockIpcRequest).toHaveBeenCalledWith('topic.merge', dto)
+    expect(invalidate).toHaveBeenCalledWith(['/topics', '/topics/topic-a'])
+    expect(mockCloseConversationTabs).toHaveBeenCalledWith('assistants', ['topic-b'])
+    expect(merged).toBe(response)
   })
 
   it('deletes assistant topics and closes the deleted assistant conversation tabs', async () => {

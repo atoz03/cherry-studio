@@ -1,4 +1,5 @@
 import type { ContentMessageRole, Message } from '@shared/data/types/message'
+import { isUniqueModelId, parseUniqueModelId } from '@shared/data/types/model'
 import type { Topic } from '@shared/data/types/topic'
 
 /** The synthetic root ChatGPT exports hang every conversation from. */
@@ -9,6 +10,7 @@ interface ChatgptExportMessage {
   author: { role: ContentMessageRole }
   content: { content_type: 'text'; parts: string[] }
   create_time: number
+  metadata?: { model_slug: string }
 }
 
 interface ChatgptExportNode {
@@ -28,6 +30,11 @@ export interface ChatgptExportConversation {
 }
 
 const toEpochSeconds = (iso: string): number => Math.floor(Date.parse(iso) / 1000)
+
+function modelSlug(message: Message): string | undefined {
+  if (message.messageSnapshot) return message.messageSnapshot.model.id
+  return message.modelId && isUniqueModelId(message.modelId) ? parseUniqueModelId(message.modelId).modelId : undefined
+}
 
 function messageText(message: Message): string {
   return (message.data.parts ?? [])
@@ -56,13 +63,15 @@ export function topicToChatgptConversation(
     if (!text) continue
 
     mapping[lastNodeId].children.push(message.id)
+    const slug = message.role === 'assistant' ? modelSlug(message) : undefined
     mapping[message.id] = {
       id: message.id,
       message: {
         id: message.id,
         author: { role: message.role },
         content: { content_type: 'text', parts: [text] },
-        create_time: toEpochSeconds(message.createdAt)
+        create_time: toEpochSeconds(message.createdAt),
+        ...(slug && { metadata: { model_slug: slug } })
       },
       parent: lastNodeId,
       children: []

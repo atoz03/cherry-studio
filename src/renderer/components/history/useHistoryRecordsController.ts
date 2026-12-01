@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import type { MergeTopicsDto } from '@shared/data/api/schemas/topics'
+
 import type { HistoryRecordDescriptor } from './historyRecordsDescriptor'
 import { ALL_SOURCE_ID, findAdjacentHistoryRecordAfterBulkDelete } from './historyRecordsHelpers'
 import type { HistorySourceStatus } from './historyRecordsTypes'
@@ -24,6 +26,8 @@ export interface HistoryRecordsController<T> {
   setSelectedStatus: (status: HistorySourceStatus) => void
   visibleItems: readonly T[]
   selectedIds: string[]
+  /** Selected records in display order. */
+  selectedItems: readonly T[]
   selectedCount: number
   bulkDeleteCount: number
   selectAllState: SelectAllState
@@ -32,6 +36,9 @@ export interface HistoryRecordsController<T> {
   toggleSelection: (id: string, checked: boolean, selectRange?: boolean) => void
   toggleSelectAll: (checked: boolean) => void
   handleBulkDelete: () => Promise<void>
+  handleBulkDeletePermanently: () => Promise<void>
+  /** Resolves false when the merge failed, so its dialog can stay open. */
+  handleBulkMerge: (request: MergeTopicsDto) => Promise<boolean>
   handleBulkMove: (targetId: string) => Promise<void>
   handleBulkExport: () => Promise<void>
   handleTogglePin: (item: T) => Promise<void>
@@ -57,8 +64,11 @@ export function useHistoryRecordsController<T>({
     getSourceId,
     statusOf,
     matchesSearch,
+    filterRecord,
     sources,
     onBulkDelete,
+    onBulkDeletePermanently,
+    onBulkMerge,
     onActiveRecordChange,
     onBulkMove,
     onBulkExport,
@@ -72,7 +82,8 @@ export function useHistoryRecordsController<T>({
   const selectionAnchorIdRef = useRef<string | null>(null)
 
   const visibleItems = useMemo(() => {
-    const base = selectedSourceId === ALL_SOURCE_ID ? timeSorted : sourceSorted
+    const sorted = selectedSourceId === ALL_SOURCE_ID ? timeSorted : sourceSorted
+    const base = filterRecord ? sorted.filter(filterRecord) : sorted
 
     const afterStatus =
       statusOf && selectedStatus !== ALL_SOURCE_ID ? base.filter((item) => statusOf(item) === selectedStatus) : base
@@ -86,7 +97,17 @@ export function useHistoryRecordsController<T>({
     if (!keywords) return afterSource
 
     return afterSource.filter((item) => matchesSearch(item, keywords))
-  }, [getSourceId, matchesSearch, searchText, selectedSourceId, selectedStatus, sourceSorted, statusOf, timeSorted])
+  }, [
+    filterRecord,
+    getSourceId,
+    matchesSearch,
+    searchText,
+    selectedSourceId,
+    selectedStatus,
+    sourceSorted,
+    statusOf,
+    timeSorted
+  ])
 
   // Reset the source filter when the selected source disappears (e.g. its assistant was deleted).
   useEffect(() => {
@@ -112,6 +133,10 @@ export function useHistoryRecordsController<T>({
     [getId, isPinned, visibleItems]
   )
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const selectedItems = useMemo(
+    () => visibleItems.filter((item) => selectedIdSet.has(getId(item))),
+    [getId, selectedIdSet, visibleItems]
+  )
   const selectedDeletableIds = useMemo(() => selectedIds.filter((id) => !isPinned(id)), [isPinned, selectedIds])
   const selectedSelectableCount = useMemo(
     () => selectableIds.filter((id) => selectedIdSet.has(id)).length,
@@ -171,21 +196,47 @@ export function useHistoryRecordsController<T>({
     [getId, onTogglePin]
   )
 
+  /** Drops removed records from the selection and moves the active record off them. */
+  const forgetRemovedRecords = useCallback(
+    (removedIds: readonly string[], replacementId?: string) => {
+      const removedIdSet = new Set(removedIds)
+      setSelectedIds((current) => current.filter((id) => !removedIdSet.has(id)))
+      if (!activeRecordId || !removedIdSet.has(activeRecordId)) return
+
+      const nextItem = replacementId
+        ? timeSorted.find((item) => getId(item) === replacementId)
+        : findAdjacentHistoryRecordAfterBulkDelete(timeSorted, removedIds, activeRecordId, getId)
+      onActiveRecordChange(nextItem ?? null)
+    },
+    [activeRecordId, getId, onActiveRecordChange, timeSorted]
+  )
+
   const handleBulkDelete = useCallback(async () => {
     const ids = selectedDeletableIds
     if (ids.length === 0) return
 
     const { succeeded } = await onBulkDelete(ids)
-    if (succeeded.length === 0) return
+    if (succeeded.length > 0) forgetRemovedRecords(succeeded)
+  }, [forgetRemovedRecords, onBulkDelete, selectedDeletableIds])
 
-    const deletedIdSet = new Set(succeeded)
-    setSelectedIds((current) => current.filter((id) => !deletedIdSet.has(id)))
+  const handleBulkDeletePermanently = useCallback(async () => {
+    const ids = selectedDeletableIds
+    if (ids.length === 0 || !onBulkDeletePermanently) return
 
-    if (activeRecordId && succeeded.includes(activeRecordId)) {
-      const nextItem = findAdjacentHistoryRecordAfterBulkDelete(timeSorted, succeeded, activeRecordId, getId)
-      onActiveRecordChange(nextItem ?? null)
-    }
-  }, [activeRecordId, getId, onActiveRecordChange, onBulkDelete, selectedDeletableIds, timeSorted])
+    const { succeeded } = await onBulkDeletePermanently(ids)
+    if (succeeded.length > 0) forgetRemovedRecords(succeeded)
+  }, [forgetRemovedRecords, onBulkDeletePermanently, selectedDeletableIds])
+
+  const handleBulkMerge = useCallback(
+    async (request: MergeTopicsDto) => {
+      const mergedIds = await onBulkMerge?.(request)
+      if (!mergedIds) return false
+      // The merged-away conversations now continue inside the target.
+      forgetRemovedRecords(mergedIds, request.targetId)
+      return true
+    },
+    [forgetRemovedRecords, onBulkMerge]
+  )
 
   const handleBulkMove = useCallback(
     async (targetId: string) => {
@@ -215,6 +266,7 @@ export function useHistoryRecordsController<T>({
     setSelectedStatus,
     visibleItems,
     selectedIds,
+    selectedItems,
     selectedCount: selectedIds.length,
     bulkDeleteCount: selectedDeletableIds.length,
     selectAllState,
@@ -223,6 +275,8 @@ export function useHistoryRecordsController<T>({
     toggleSelection,
     toggleSelectAll,
     handleBulkDelete,
+    handleBulkDeletePermanently,
+    handleBulkMerge,
     handleBulkMove,
     handleBulkExport,
     handleTogglePin

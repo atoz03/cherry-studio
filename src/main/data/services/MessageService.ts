@@ -47,7 +47,13 @@ import {
   type TreeResponse
 } from '@shared/data/types/message'
 import type { UniqueModelId } from '@shared/data/types/model'
-import { hasClearContextPart, isBlankUserTurn, readCherryMeta } from '@shared/data/types/uiParts'
+import {
+  type ClearPartData,
+  createClearContextPart,
+  hasClearContextPart,
+  isBlankUserTurn,
+  readCherryMeta
+} from '@shared/data/types/uiParts'
 
 import { aiUsageRecordService, mergeMessageRuntimeStats } from './AiUsageRecordService'
 import { getDataService, registerDataService } from './dataServiceRegistry'
@@ -2359,6 +2365,90 @@ export class MessageService {
     // (role-preserving, so `tool_output` refs ride along) — deriving them here
     // too would collide on the (entry, source, role) unique index.
     return { copiedMessageIds, copiedActiveNodeId }
+  }
+
+  /**
+   * Chain whole conversations into `targetTopicId`, in the given order. The first non-empty
+   * one sits under the target root; each later one hangs below the previous one's active
+   * node, behind a clear-context divider when `divider` is set so it keeps its own model
+   * context. Every non-root row moves with its id, side branches and file refs; the source
+   * roots stay behind for the caller to purge. Returns the merged conversation's active node.
+   */
+  mergeTopicTreesTx(
+    tx: DbOrTx,
+    targetTopicId: string,
+    conversations: ReadonlyArray<{
+      topicId: string
+      activeNodeId: string | null
+      mergedFrom: NonNullable<ClearPartData['mergedFrom']>
+    }>,
+    options: { divider: boolean }
+  ): string | null {
+    const segments = conversations.flatMap((conversation) => {
+      const rootId = this.getRootMessageIdTx(tx, conversation.topicId)
+      const [head] = tx
+        .select({ id: messageTable.id })
+        .from(messageTable)
+        .where(and(eq(messageTable.parentId, rootId), isNull(messageTable.deletedAt)))
+        .limit(1)
+        .all()
+      if (!head) return []
+      const tailId = conversation.activeNodeId ?? this.resolveNewestLeafIdTx(tx, conversation.topicId, rootId)
+      return [{ ...conversation, rootId, tailId }]
+    })
+    if (segments.length === 0) return null
+
+    // Without a divider, later conversations gain ancestors, so their token/compaction anchors go stale.
+    const shiftedIds = options.divider
+      ? []
+      : segments.slice(1).flatMap((segment) =>
+          tx
+            .select({ id: messageTable.id })
+            .from(messageTable)
+            .where(and(eq(messageTable.topicId, segment.topicId), isNotNull(messageTable.parentId)))
+            .all()
+            .map((row) => row.id)
+        )
+
+    for (const segment of segments) {
+      if (segment.topicId === targetTopicId) continue
+      tx.update(messageTable)
+        .set({ topicId: targetTopicId, updatedAt: messageTable.updatedAt })
+        .where(and(eq(messageTable.topicId, segment.topicId), isNotNull(messageTable.parentId)))
+        .run()
+    }
+
+    const destinationOf = (index: number): string => {
+      if (index === 0) return this.getRootMessageIdTx(tx, targetTopicId)
+      const anchorId = segments[index - 1].tailId
+      if (!options.divider) return anchorId
+      const [divider] = tx
+        .insert(messageTable)
+        .values({
+          topicId: targetTopicId,
+          parentId: anchorId,
+          role: 'user',
+          status: 'success',
+          siblingsGroupId: 0,
+          data: { parts: [createClearContextPart({ mergedFrom: segments[index].mergedFrom })] }
+        })
+        .returning({ id: messageTable.id })
+        .all()
+      return divider.id
+    }
+
+    // Re-parenting selects a root's children at call time, so the target's own turns must
+    // leave its root before any source conversation lands there.
+    const targetIndex = segments.findIndex((segment) => segment.topicId === targetTopicId)
+    const moveOrder = segments.map((_, index) => index)
+    if (targetIndex > 0) moveOrder.unshift(...moveOrder.splice(targetIndex, 1))
+    for (const index of moveOrder) {
+      if (index === targetIndex && index === 0) continue
+      this.reparentChildrenTx(tx, [{ id: segments[index].rootId, parentId: null }], destinationOf(index))
+    }
+
+    this.clearContextAnchorsTx(tx, shiftedIds)
+    return segments[segments.length - 1].tailId
   }
 
   /**

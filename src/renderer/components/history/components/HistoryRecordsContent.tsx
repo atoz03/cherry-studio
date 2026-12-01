@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { isMac } from '@renderer/utils/platform'
@@ -14,6 +14,10 @@ interface HistoryRecordsContentProps<T> {
   isLoading: boolean
   /** Leading navbar slot (the shared sidebar toggle), mirrors ConversationResourceView. */
   toolbarLeading?: ReactNode
+  /** Mode-specific controls placed after the filters. */
+  toolbarExtra?: ReactNode
+  /** Mode-specific content between the toolbar and the list. */
+  subheader?: ReactNode
 }
 
 /** ToB list surface: one top bar (toggle · search · filters · bulk actions) above a virtualized table. */
@@ -21,11 +25,18 @@ export function HistoryRecordsContent<T>({
   descriptor,
   controller,
   isLoading,
-  toolbarLeading
+  toolbarLeading,
+  toolbarExtra,
+  subheader
 }: HistoryRecordsContentProps<T>) {
   const { t } = useTranslation()
   const contentRef = useRef<HTMLElement>(null)
-  const { selectionDisabled, toggleSelectAll } = controller
+  const { selectedItems, selectionDisabled, toggleSelectAll } = controller
+  const { getId, getName } = descriptor
+  const mergeCandidates = useMemo(
+    () => selectedItems.map((item) => ({ id: getId(item), label: getName(item) })),
+    [getId, getName, selectedItems]
+  )
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -76,13 +87,20 @@ export function HistoryRecordsContent<T>({
         statusPlaceholder={t('history.records.filter.statusPlaceholder')}
         selectedStatus={controller.selectedStatus}
         onStatusSelect={controller.setSelectedStatus}
+        toolbarExtra={toolbarExtra}
         selectedCount={controller.selectedCount}
         bulkDeleteCount={controller.bulkDeleteCount}
         bulkMoveTargets={descriptor.bulkMoveTargets}
         onBulkDelete={controller.handleBulkDelete}
         onBulkMove={descriptor.onBulkMove ? controller.handleBulkMove : undefined}
         onBulkExport={descriptor.onBulkExport ? controller.handleBulkExport : undefined}
+        onBulkDeletePermanently={
+          descriptor.onBulkDeletePermanently ? controller.handleBulkDeletePermanently : undefined
+        }
+        mergeCandidates={mergeCandidates}
+        onBulkMerge={descriptor.onBulkMerge ? controller.handleBulkMerge : undefined}
       />
+      {subheader}
 
       <HistoryRecordList
         descriptor={descriptor}

@@ -1,5 +1,5 @@
 import { application } from '@application'
-import { TopicArchiveBusyError } from '@main/services/trash'
+import { TopicBusyError } from '@main/services/topicLocks'
 import { ErrorCode, isDataApiError } from '@shared/data/api/errors'
 import { IpcError } from '@shared/ipc/errors/IpcError'
 import { trashErrorCodes } from '@shared/ipc/errors/trash'
@@ -10,7 +10,7 @@ async function exposeArchiveError<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation()
   } catch (error) {
-    if (error instanceof TopicArchiveBusyError) {
+    if (error instanceof TopicBusyError) {
       throw new IpcError(trashErrorCodes.TRASH_TOPIC_BUSY, error.message, { topicIds: error.topicIds })
     }
     if (isDataApiError(error) && error.code === ErrorCode.NOT_FOUND) {

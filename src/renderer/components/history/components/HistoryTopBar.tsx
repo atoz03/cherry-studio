@@ -1,4 +1,4 @@
-import { Archive, FileJson, FolderInput, X } from 'lucide-react'
+import { Archive, FileJson, FolderInput, Merge, Trash2, X } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -14,6 +14,7 @@ import {
   SelectValue
 } from '@cherrystudio/ui'
 import { cn } from '@renderer/utils/style'
+import type { MergeTopicsDto } from '@shared/data/api/schemas/topics'
 
 import { ALL_SOURCE_ID } from '../historyRecordsHelpers'
 import type {
@@ -22,6 +23,7 @@ import type {
   HistorySourceStatus,
   HistoryStatusOption
 } from '../historyRecordsTypes'
+import { type HistoryMergeCandidate, HistoryMergeDialog } from './HistoryMergeDialog'
 
 interface HistoryTopBarProps {
   mode: HistoryRecordsMode
@@ -38,12 +40,18 @@ interface HistoryTopBarProps {
   statusPlaceholder?: string
   selectedStatus?: HistorySourceStatus
   onStatusSelect?: (status: HistorySourceStatus) => void
+  /** Mode-specific controls placed after the filters. */
+  toolbarExtra?: ReactNode
   selectedCount: number
   bulkDeleteCount: number
   bulkMoveTargets?: readonly HistoryBulkMoveTarget[]
   onBulkDelete?: () => void | Promise<void>
   onBulkMove?: (targetId: string) => void | Promise<void>
   onBulkExport?: () => Promise<void>
+  onBulkDeletePermanently?: () => Promise<void>
+  /** Selected records offered as merge targets, in display order. */
+  mergeCandidates?: readonly HistoryMergeCandidate[]
+  onBulkMerge?: (request: MergeTopicsDto) => Promise<boolean>
 }
 
 const HistoryTopBar = ({
@@ -60,15 +68,24 @@ const HistoryTopBar = ({
   statusPlaceholder,
   selectedStatus,
   onStatusSelect,
+  toolbarExtra,
   selectedCount,
   bulkDeleteCount,
   bulkMoveTargets = [],
   onBulkDelete,
   onBulkMove,
-  onBulkExport
+  onBulkExport,
+  onBulkDeletePermanently,
+  mergeCandidates = [],
+  onBulkMerge
 }: HistoryTopBarProps) => {
   const { t } = useTranslation()
   const [moveDialogOpen, setMoveDialogOpen] = useState(false)
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false)
+  // Remounts the merge dialog so every opening starts from the current selection.
+  const [mergeDialogKey, setMergeDialogKey] = useState(0)
   const [exporting, setExporting] = useState(false)
   const [moveTargetId, setMoveTargetId] = useState('')
   const moveTargets = useMemo(() => Array.from(bulkMoveTargets), [bulkMoveTargets])
@@ -153,6 +170,7 @@ const HistoryTopBar = ({
             ) : null}
           </div>
         )}
+        {toolbarExtra}
 
         <div className="min-w-0 flex-1" />
 
@@ -192,6 +210,23 @@ const HistoryTopBar = ({
             </span>
           </Button>
         )}
+        {onBulkMerge && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-8 gap-1.5 rounded-md px-2.5 text-xs shadow-none"
+            disabled={mergeCandidates.length < 2}
+            onClick={() => {
+              setMergeDialogKey((key) => key + 1)
+              setMergeDialogOpen(true)
+            }}>
+            <Merge className="size-3.5" />
+            <span>
+              {t('history.records.bulkMerge')}
+              {mergeCandidates.length > 0 ? ` (${mergeCandidates.length})` : ''}
+            </span>
+          </Button>
+        )}
         <Button
           type="button"
           variant="outline"
@@ -204,6 +239,20 @@ const HistoryTopBar = ({
             {bulkDeleteCount > 0 ? ` (${bulkDeleteCount})` : ''}
           </span>
         </Button>
+        {onBulkDeletePermanently && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-8 gap-1.5 rounded-md px-2.5 text-xs text-destructive shadow-none hover:text-destructive"
+            disabled={bulkDeleteCount === 0}
+            onClick={() => setDeleteDialogOpen(true)}>
+            <Trash2 className="size-3.5" />
+            <span>
+              {t('common.delete')}
+              {bulkDeleteCount > 0 ? ` (${bulkDeleteCount})` : ''}
+            </span>
+          </Button>
+        )}
       </div>
 
       <ConfirmDialog
@@ -236,6 +285,39 @@ const HistoryTopBar = ({
           setMoveDialogOpen(false)
         }}
       />
+
+      <ConfirmDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        title={t('history.records.bulkDeleteTopics.title')}
+        description={t('history.records.bulkDeleteTopics.description', { count: bulkDeleteCount })}
+        content={
+          <p className="text-muted-foreground text-xs">{t('settings.data.trash.permanent_delete.confirm_content')}</p>
+        }
+        confirmText={t('common.delete')}
+        cancelText={t('common.cancel')}
+        destructive
+        confirmLoading={deleting}
+        cancelDisabled={deleting}
+        onConfirm={async () => {
+          setDeleting(true)
+          try {
+            await onBulkDeletePermanently?.()
+          } finally {
+            setDeleting(false)
+          }
+        }}
+      />
+
+      {onBulkMerge && (
+        <HistoryMergeDialog
+          key={mergeDialogKey}
+          open={mergeDialogOpen}
+          onOpenChange={setMergeDialogOpen}
+          candidates={mergeCandidates}
+          onMerge={onBulkMerge}
+        />
+      )}
     </>
   )
 }

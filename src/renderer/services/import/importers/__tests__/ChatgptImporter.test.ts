@@ -55,6 +55,37 @@ describe('ChatgptImporter', () => {
     ])
   })
 
+  it('labels each reply with the model the export names, falling back to the conversation default', async () => {
+    const exported = {
+      ...conversation(['Hi']),
+      default_model_slug: 'gpt-4o',
+      mapping: {
+        'reply-1': {
+          message: { author: { role: 'assistant' }, content: { content_type: 'text', parts: ['First'] } }
+        },
+        'reply-2': {
+          parent: 'reply-1',
+          message: {
+            author: { role: 'assistant' },
+            content: { content_type: 'text', parts: ['Second'] },
+            metadata: { model_slug: 'o3' }
+          }
+        }
+      }
+    }
+
+    const [first, second] = (await importer.parse(JSON.stringify([exported]))).conversations[0].messages
+
+    expect(first.model).toEqual({ id: 'gpt-4o', name: 'gpt-4o', provider: 'openai' })
+    expect(second.model).toEqual({ id: 'o3', name: 'o3', provider: 'openai' })
+  })
+
+  it('does not invent a model version when the export names none', async () => {
+    const [reply] = (await importer.parse(JSON.stringify([conversation(['Hi'])]))).conversations[0].messages
+
+    expect(reply.model).toEqual({ id: 'chatgpt', name: 'ChatGPT', provider: 'openai' })
+  })
+
   it('imports only text from multimodal content', async () => {
     const result = await importer.parse(
       JSON.stringify([

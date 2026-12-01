@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { TopicArchiveBusyError } from '@main/services/trash'
+import { TopicBusyError } from '@main/services/topicLocks'
 import { DataApiErrorFactory } from '@shared/data/api/errors'
 import { trashErrorCodes } from '@shared/ipc/errors/trash'
 
@@ -30,7 +30,7 @@ const ctx = { senderId: 'w1' }
 
 describe('trashHandlers', () => {
   it('maps a busy Topic archive to a branchable IPC error', async () => {
-    trashService.archiveTopics.mockRejectedValue(new TopicArchiveBusyError(['topic-b']))
+    trashService.archiveTopics.mockRejectedValue(new TopicBusyError(['topic-b']))
 
     await expect(trashHandlers['trash.topic.archive']({ topicIds: ['topic-a', 'topic-b'] }, ctx)).rejects.toMatchObject(
       {

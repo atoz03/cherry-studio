@@ -65,6 +65,22 @@ describe('topicToChatgptConversation', () => {
     expect(imported.activeSourceId).toBe(followUp.id)
   })
 
+  it('keeps the model that wrote each reply across export and re-import', async () => {
+    const user = message('user', [text('Name a prime')])
+    const snapshotted = {
+      ...message('assistant', [text('7')]),
+      modelId: 'openai::gpt-4o',
+      messageSnapshot: { id: 'asst-1', name: 'Math', model: { id: 'gpt-4o-2024', name: 'GPT-4o', provider: 'openai' } }
+    }
+    const unsnapshotted = { ...message('assistant', [text('11')]), modelId: 'anthropic::claude-opus-4-1' }
+
+    const [imported] = await roundTrip([
+      topicToChatgptConversation(topic('Primes'), [user, snapshotted, unsnapshotted], 'x')
+    ])
+
+    expect(imported.messages.map((m) => m.model?.id)).toEqual([undefined, 'gpt-4o-2024', 'claude-opus-4-1'])
+  })
+
   it('skips messages without text and keeps the chain linear over them', async () => {
     const user = message('user', [text('Search this')])
     const toolOnly = message('assistant', [{ type: 'reasoning', text: 'calling a tool', state: 'done' }])

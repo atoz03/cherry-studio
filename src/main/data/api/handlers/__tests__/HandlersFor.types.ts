@@ -36,8 +36,9 @@ type OldTopicHandlers = {
 const ok = async (): Promise<any> => ({}) as any
 const auxiliaryTopicHandlers = {
   '/topics/:id/move': { POST: ok },
-  '/topics:reassign': { POST: ok }
-} satisfies Pick<HandlersFor<TopicSchemas>, '/topics/:id/move' | '/topics:reassign'>
+  '/topics:reassign': { POST: ok },
+  '/topics/cleanup-candidates': { GET: ok }
+} satisfies Pick<HandlersFor<TopicSchemas>, '/topics/:id/move' | '/topics:reassign' | '/topics/cleanup-candidates'>
 
 // ============================================================================
 // P1 — POSITIVE: a fully-covered, correctly-typed handler compiles under both

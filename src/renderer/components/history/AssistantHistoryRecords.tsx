@@ -8,6 +8,7 @@ import type { TopicActionContext } from '@renderer/components/chat/actions/topic
 import { renderAssistantEntityIcon } from '@renderer/components/chat/resourceList/base'
 import { AssistantSelector } from '@renderer/components/resourceCatalog/selectors'
 import { dataApiService } from '@renderer/data/DataApiService'
+import { useDataChange, useQuery } from '@renderer/data/hooks/useDataApi'
 import { useMultiplePreferences, usePreference } from '@renderer/data/hooks/usePreference'
 import { useClearTopicMessages } from '@renderer/hooks/chat/useClearTopicMessages'
 import { createTopicActionContext, useTopicMenuPreset } from '@renderer/hooks/chat/useTopicMenuActions'
@@ -40,8 +41,10 @@ import { type ChatgptExportConversation, topicToChatgptConversation } from '@ren
 import { sortTopicsForDisplayGroups } from '@renderer/utils/chat/topicsHelpers'
 import { getErrorMessage } from '@renderer/utils/error'
 import { matchesSearchText } from '@renderer/utils/pinyin'
+import type { MergeTopicsDto, TopicCleanupReason } from '@shared/data/api/schemas/topics'
 import { DEFAULT_ASSISTANT_EMOJI } from '@shared/data/presets/defaultAssistant'
 import type { Topic as ApiTopic } from '@shared/data/types/topic'
+import { isTopicBusyError } from '@shared/ipc/errors/topic'
 import { isTrashTargetNotFoundError, isTrashTopicBusyError } from '@shared/ipc/errors/trash'
 
 import { HistoryRecordsContent } from './components/HistoryRecordsContent'
@@ -60,6 +63,7 @@ import {
   getTopicSourceId
 } from './historyRecordsHelpers'
 import type { HistoryBulkMoveTarget } from './historyRecordsTypes'
+import { TopicCleanupBar, TopicCleanupReasonBadges, TopicCleanupToggle } from './topicCleanupReview'
 import { useHistoryRecordsController } from './useHistoryRecordsController'
 
 const logger = loggerService.withContext('AssistantHistoryRecords')
@@ -106,6 +110,8 @@ const AssistantHistoryRecords = ({
     updateTopic: patchTopic,
     deleteTopic: deleteTopicById,
     deleteTopics,
+    deleteTopicsPermanently,
+    mergeTopics,
     restoreTopic,
     batchUpdateTopics
   } = useTopicMutations()
@@ -228,6 +234,21 @@ const AssistantHistoryRecords = ({
     [toggleTopicPin]
   )
 
+  // Moves the open conversation off a topic this view just removed.
+  const leaveRemovedActiveTopic = useCallback(
+    (topicId: string) => {
+      if (topicId !== activeRecordId) return
+      const nextTopic = findAdjacentHistoryRecordAfterBulkDelete(
+        timeSortedTopics,
+        [topicId],
+        topicId,
+        (candidate) => candidate.id
+      )
+      onActiveTopicChange?.(nextTopic ? getRendererTopic(nextTopic) : null)
+    },
+    [activeRecordId, getRendererTopic, onActiveTopicChange, timeSortedTopics]
+  )
+
   const handleDeleteTopicFromMenu = useCallback(
     async (topic: RendererTopic) => {
       if (topic.pinned) return
@@ -242,15 +263,7 @@ const AssistantHistoryRecords = ({
         return
       }
 
-      if (topic.id === activeRecordId) {
-        const nextTopic = findAdjacentHistoryRecordAfterBulkDelete(
-          timeSortedTopics,
-          [topic.id],
-          topic.id,
-          (candidate) => candidate.id
-        )
-        onActiveTopicChange?.(nextTopic ? getRendererTopic(nextTopic) : null)
-      }
+      leaveRemovedActiveTopic(topic.id)
 
       showRecycleBinUndo({
         itemName: topic.name || t('chat.default.topic.name'),
@@ -263,7 +276,26 @@ const AssistantHistoryRecords = ({
           })
       })
     },
-    [activeRecordId, deleteTopicById, getRendererTopic, onActiveTopicChange, refetch, restoreTopic, t, timeSortedTopics]
+    [deleteTopicById, leaveRemovedActiveTopic, refetch, restoreTopic, t]
+  )
+
+  const handleDeletePermanentlyFromMenu = useCallback(
+    async (topic: RendererTopic) => {
+      if (topic.pinned) return
+
+      try {
+        await deleteTopicById(topic.id, { permanent: true, targetState: 'active' })
+      } catch (err) {
+        logger.error('Failed to permanently delete topic from history records', { topicId: topic.id, err })
+        if (isTrashTopicBusyError(err)) toast.info(t('chat.topics.delete.blocked_generation'))
+        else toast.error(t('chat.topics.manage.delete.error'))
+        return
+      }
+
+      leaveRemovedActiveTopic(topic.id)
+      toast.success(t('settings.data.trash.permanent_delete.success'))
+    },
+    [deleteTopicById, leaveRemovedActiveTopic, t]
   )
 
   const handleBulkDeleteTopics = useCallback(
@@ -295,6 +327,81 @@ const AssistantHistoryRecords = ({
     },
     [deleteTopics, refetch, restoreTopic, t]
   )
+
+  const handleBulkDeleteTopicsPermanently = useCallback(
+    async (ids: string[]): Promise<HistoryBulkDeleteResult> => {
+      try {
+        const { deletedIds } = await deleteTopicsPermanently(ids)
+        toast.success(t('settings.data.trash.permanent_delete.batch_success', { count: deletedIds.length }))
+        return { succeeded: [...deletedIds], failed: [] }
+      } catch (error) {
+        logger.error('Failed to permanently delete topics from history records', { ids, error })
+        await refetch().catch((refreshError) => {
+          logger.warn('Failed to refresh topics after bulk permanent delete', refreshError as Error, { ids })
+        })
+        if (isTrashTopicBusyError(error)) toast.info(t('chat.topics.delete.blocked_generation'))
+        else toast.error(t('settings.data.trash.permanent_delete.error'))
+        return { succeeded: [], failed: ids.map((id) => ({ id, error: getErrorMessage(error) })) }
+      }
+    },
+    [deleteTopicsPermanently, refetch, t]
+  )
+
+  const handleBulkMergeTopics = useCallback(
+    async (request: MergeTopicsDto): Promise<readonly string[] | undefined> => {
+      try {
+        const { topic, mergedIds } = await mergeTopics(request)
+        toast.success(
+          t('history.records.mergeTopics.success', {
+            count: mergedIds.length + 1,
+            name: topic.name || t('chat.default.topic.name')
+          })
+        )
+        return mergedIds
+      } catch (error) {
+        logger.error('Failed to merge topics from history records', { request, error })
+        if (isTopicBusyError(error)) toast.info(t('history.records.mergeTopics.busy'))
+        else toast.error(t('history.records.mergeTopics.error'))
+        return undefined
+      }
+    },
+    [mergeTopics, t]
+  )
+
+  const [cleanupMode, setCleanupMode] = useState(false)
+  const [cleanupReasons, setCleanupReasons] = useState<TopicCleanupReason[]>([])
+  const {
+    data: cleanupData,
+    isLoading: isCleanupLoading,
+    refetch: refetchCleanup
+  } = useQuery('/topics/cleanup-candidates', { enabled: cleanupMode })
+  // Archiving, deleting, merging or pinning changes which conversations look unused.
+  useDataChange('/topics', (effects) => {
+    if (cleanupMode && effects.some((effect) => effect.kind === 'membership')) void refetchCleanup()
+  })
+  const cleanupCandidates = useMemo(
+    () =>
+      cleanupMode ? (cleanupData?.candidates ?? []).filter(({ topicId }) => optimisticTopicById.has(topicId)) : [],
+    [cleanupData, cleanupMode, optimisticTopicById]
+  )
+  const cleanupReasonsById = useMemo(
+    () => new Map(cleanupCandidates.map((candidate) => [candidate.topicId, candidate.reasons])),
+    [cleanupCandidates]
+  )
+  const filterCleanupRecord = useMemo(() => {
+    if (!cleanupMode) return undefined
+    return (topic: HistoryTopicItem) => {
+      const reasons = cleanupReasonsById.get(topic.id)
+      return !!reasons && (cleanupReasons.length === 0 || reasons.some((reason) => cleanupReasons.includes(reason)))
+    }
+  }, [cleanupMode, cleanupReasons, cleanupReasonsById])
+  const renderCleanupReasons = useMemo(() => {
+    if (!cleanupMode) return undefined
+    return (topic: HistoryTopicItem) => {
+      const reasons = cleanupReasonsById.get(topic.id)
+      return reasons ? <TopicCleanupReasonBadges reasons={reasons} /> : null
+    }
+  }, [cleanupMode, cleanupReasonsById])
 
   const handleBulkMoveTopics = useCallback(
     async (targetAssistantId: string, ids: string[]): Promise<readonly string[] | undefined> => {
@@ -421,6 +528,7 @@ const AssistantHistoryRecords = ({
         onAutoRename: handleAutoRename,
         onClearMessages: handleClearMessages,
         onDelete: handleDeleteTopicFromMenu,
+        onDeletePermanently: handleDeletePermanentlyFromMenu,
         onPinTopic: async (topic) => {
           await handlePinTopic(topic)
         },
@@ -436,6 +544,7 @@ const AssistantHistoryRecords = ({
       getRendererTopic,
       handleAutoRename,
       handleClearMessages,
+      handleDeletePermanentlyFromMenu,
       handleDeleteTopicFromMenu,
       handlePinTopic,
       notesPath,
@@ -523,9 +632,11 @@ const AssistantHistoryRecords = ({
     isPinned: isTopicPinned,
     getSourceId,
     matchesSearch,
+    filterRecord: filterCleanupRecord,
     onBulkDelete: handleBulkDeleteTopics,
     onActiveRecordChange,
     ...rowDescriptor,
+    renderTitleAddon: renderCleanupReasons,
     sources: assistantSources,
     renderSourceFilter: (selectedId, onSelect) => {
       const source = selectedId ? assistantSources.find((candidate) => candidate.id === selectedId) : undefined
@@ -566,12 +677,14 @@ const AssistantHistoryRecords = ({
     bulkMoveTargets,
     onBulkMove: handleBulkMoveTopics,
     onBulkExport: handleBulkExportTopics,
+    onBulkDeletePermanently: handleBulkDeleteTopicsPermanently,
+    onBulkMerge: handleBulkMergeTopics,
     onRename: handleRenameTopic,
     strings: {
       sourceLabel: t('common.assistant'),
       searchPlaceholder: t('history.records.searchTopic'),
       titleColumnLabel: t('history.records.table.conversation'),
-      emptyTitle: t('history.records.empty.title'),
+      emptyTitle: cleanupMode ? t('history.records.cleanup.empty') : t('history.records.empty.title'),
       emptyDescription: t('history.records.empty.description'),
       loadingTitle: t('history.records.loading.title'),
       loadingDescription: t('history.records.loading.description'),
@@ -593,8 +706,26 @@ const AssistantHistoryRecords = ({
     <HistoryRecordsContent
       descriptor={descriptor}
       controller={controller}
-      isLoading={isTopicsLoading}
+      isLoading={isTopicsLoading || (cleanupMode && isCleanupLoading)}
       toolbarLeading={toolbarLeading}
+      toolbarExtra={
+        <TopicCleanupToggle
+          active={cleanupMode}
+          onToggle={() => {
+            setCleanupMode((active) => !active)
+            setCleanupReasons([])
+          }}
+        />
+      }
+      subheader={
+        cleanupMode && !isCleanupLoading ? (
+          <TopicCleanupBar
+            candidates={cleanupCandidates}
+            selectedReasons={cleanupReasons}
+            onSelectedReasonsChange={setCleanupReasons}
+          />
+        ) : undefined
+      }
     />
   )
 }

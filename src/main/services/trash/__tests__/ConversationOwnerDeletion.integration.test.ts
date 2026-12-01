@@ -156,7 +156,7 @@ describe('conversation owner permanent deletion', () => {
       mocks.busy = true
       await expect(
         new TrashService().deleteActiveAssistantPermanently('assistant', deleteChildren)
-      ).rejects.toMatchObject({ name: 'TopicArchiveBusyError' })
+      ).rejects.toMatchObject({ name: 'TopicBusyError' })
       await expect(
         new AgentLifecycleService().deleteActiveAgentPermanently('agent', deleteChildren)
       ).rejects.toMatchObject({ name: 'AgentSessionArchiveBusyError' })

@@ -44,6 +44,7 @@ function createTopicActionFixture(overrides: Partial<TopicActionContext> = {}): 
     onCopyMarkdown: vi.fn(),
     onCopyPlainText: vi.fn(),
     onDelete: vi.fn(),
+    onDeletePermanently: vi.fn(),
     onExportImage: vi.fn(),
     onExportJoplin: vi.fn(),
     onExportMarkdown: vi.fn(),
@@ -80,9 +81,43 @@ describe('topic context menu actions', () => {
     expect(onDelete).toHaveBeenCalledWith(topic)
   })
 
-  it('does not offer permanent deletion in the conversation menu', () => {
-    const actions = resolveTopicMenuActions(createTopicActionFixture())
-    expect(actions.map((action) => action.id)).not.toContain('topic.delete-permanently')
+  it('offers permanent Delete right below Archive, behind a destructive confirmation', async () => {
+    const onDelete = vi.fn()
+    const onDeletePermanently = vi.fn()
+    const context = createTopicActionFixture({ onDelete, onDeletePermanently })
+    const actions = resolveTopicMenuActions(context)
+    const ids = actions.map((action) => action.id)
+    const deleteAction = actions.find((action) => action.id === 'topic.delete-permanently')
+
+    expect(ids.indexOf('topic.delete-permanently')).toBe(ids.indexOf('topic.delete') + 1)
+    expect(deleteAction?.label).toBe('common.delete')
+    expect(deleteAction?.danger).toBe(true)
+    expect(deleteAction?.confirm).toMatchObject({
+      title: 'chat.topics.manage.delete.confirm.title',
+      destructive: true
+    })
+
+    await executeTopicMenuAction(deleteAction!, context)
+
+    expect(onDeletePermanently).toHaveBeenCalledWith(topic)
+    expect(onDelete).not.toHaveBeenCalled()
+  })
+
+  it('hides permanent Delete for pinned Topics and blocks it during generation', async () => {
+    const pinnedActions = resolveTopicMenuActions(createTopicActionFixture({ topic: { ...topic, pinned: true } }))
+    expect(pinnedActions.map((action) => action.id)).not.toContain('topic.delete-permanently')
+
+    const onDeletePermanently = vi.fn()
+    const context = createTopicActionFixture({ isArchiveBlocked: true, onDeletePermanently })
+    const deleteAction = resolveTopicMenuActions(context).find((action) => action.id === 'topic.delete-permanently')
+
+    expect(deleteAction?.availability).toEqual({
+      visible: true,
+      enabled: false,
+      reason: 'chat.topics.delete.blocked_generation'
+    })
+    await expect(executeTopicMenuAction(deleteAction!, context)).resolves.toBe(false)
+    expect(onDeletePermanently).not.toHaveBeenCalled()
   })
 
   it('keeps Delete visible but disabled while the Topic has unsettled generation work', async () => {

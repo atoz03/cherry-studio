@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
 
 import type { ResolvedAction } from '@renderer/components/chat/actions/actionTypes'
+import type { MergeTopicsDto } from '@shared/data/api/schemas/topics'
 
 import type {
   HistoryBulkMoveTarget,
@@ -61,6 +62,8 @@ export interface HistoryRecordDescriptor<T> {
   /** Agent mode only: derive the stream status used by the status filter. */
   statusOf?: (item: T) => HistorySourceStatus
   matchesSearch: (item: T, keywords: string) => boolean
+  /** Narrows the listed records, e.g. to the assistant mode's unused-conversation review. */
+  filterRecord?: (item: T) => boolean
   /** Runs the mode's bulk-delete mutations and reports each item's outcome. */
   onBulkDelete: (ids: string[]) => Promise<HistoryBulkDeleteResult>
   /** Switch the active record after the current one was deleted (null clears it). */
@@ -72,6 +75,8 @@ export interface HistoryRecordDescriptor<T> {
   getName: (item: T) => string
   getUpdatedAt: (item: T) => string
   getSourceLabel: (item: T) => string
+  /** Extra content after a row's title, such as why the record looks unused. */
+  renderTitleAddon?: (item: T) => ReactNode
   renderAvatar: (item: T) => ReactNode
   rowHeight: number
   getSelectLabel: (item: T) => string
@@ -93,6 +98,10 @@ export interface HistoryRecordDescriptor<T> {
   onBulkMove?: (targetId: string, ids: string[]) => Promise<readonly string[] | undefined>
   /** Assistant mode only: export `ids` as one ChatGPT `conversations.json`. */
   onBulkExport?: (ids: string[]) => Promise<void>
+  /** Assistant mode only: permanently delete `ids`, skipping the Archive. */
+  onBulkDeletePermanently?: (ids: string[]) => Promise<HistoryBulkDeleteResult>
+  /** Assistant mode only: merge the sources into the target; resolves to the merged-away ids, or undefined on failure. */
+  onBulkMerge?: (request: MergeTopicsDto) => Promise<readonly string[] | undefined>
 
   // --- rename dialog + strings ---
   onRename: (id: string, name: string) => void | Promise<void>

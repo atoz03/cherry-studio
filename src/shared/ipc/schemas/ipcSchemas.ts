@@ -40,6 +40,7 @@ import { skillRequestSchemas } from './skill'
 import { type SystemEventSchemas, systemRequestSchemas } from './system'
 import { type TabEventSchemas, tabRequestSchemas } from './tab'
 import { toolResultRequestSchemas } from './toolResult'
+import { topicRequestSchemas } from './topic'
 import { type TranslateEventSchemas, translateRequestSchemas } from './translate'
 import { trashRequestSchemas } from './trash'
 import { type VoiceEventSchemas, voiceRequestSchemas } from './voice'
@@ -98,6 +99,7 @@ export const ipcRequestSchemas = {
   ...tabRequestSchemas,
   ...translateRequestSchemas,
   ...toolResultRequestSchemas,
+  ...topicRequestSchemas,
   ...trashRequestSchemas,
   ...webSearchRequestSchemas,
   ...webviewRequestSchemas,

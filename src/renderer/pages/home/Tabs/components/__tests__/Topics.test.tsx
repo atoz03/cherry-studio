@@ -2101,6 +2101,24 @@ describe('Topics', () => {
     getActiveTopic.mockRestore()
   })
 
+  it('permanently deletes from the shared context menu only through a confirmation, without Undo', async () => {
+    const { getByText, setActiveTopic } = renderTopicList()
+
+    fireEvent.contextMenu(getByText('Alpha topic'))
+    const alphaMenu = getByText('Alpha topic').closest('[data-testid="context-menu"]')
+    const menuContent = alphaMenu?.querySelector('[data-testid="context-menu-content"]')
+    fireEvent.click(within(menuContent as HTMLElement).getByRole('button', { name: 'Delete' }))
+
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.data.trash.permanent_delete.success'))
+    expect(confirmActionShow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ danger: true }))
+    expect(topicDataMocks.deleteTopic).toHaveBeenCalledExactlyOnceWith('topic-a', {
+      permanent: true,
+      targetState: 'active'
+    })
+    expect(setActiveTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'topic-b' }))
+    expect(recycleBinFeedbackMocks.showRecycleBinUndo).not.toHaveBeenCalled()
+  })
+
   it('reports a stale topic without changing selection or offering Undo', async () => {
     topicDataMocks.deleteTopic.mockRejectedValueOnce(
       new IpcError(trashErrorCodes.TRASH_TARGET_NOT_FOUND, 'Topic already archived')

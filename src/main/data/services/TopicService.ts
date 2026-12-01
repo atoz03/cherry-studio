@@ -13,23 +13,29 @@ import { chatMessageFileRefTable } from '@data/db/schemas/fileRelations'
 import { messageTable } from '@data/db/schemas/message'
 import { pinTable } from '@data/db/schemas/pin'
 import { topicTable } from '@data/db/schemas/topic'
+import { userModelTable } from '@data/db/schemas/userModel'
 import type { DbOrTx } from '@data/db/types'
 import { loggerService } from '@logger'
 import { DataApiErrorFactory } from '@shared/data/api/errors'
 import type { OrderRequest } from '@shared/data/api/schemas/_endpointHelpers'
 import type { EntitySearchItem } from '@shared/data/api/schemas/search'
-import type {
-  CreateTopicDto,
-  DeleteTopicsResult,
-  DuplicateTopicDto,
-  LatestTopicQuery,
-  ListTopicsQuery,
-  MoveTopicDto,
-  ReassignTopicsDto,
-  ReassignTopicsResult,
-  ReusableTopicPlaceholderResponse,
-  ReuseOrCreateTopicDto,
-  UpdateTopicDto
+import {
+  type CreateTopicDto,
+  type DeleteTopicsResult,
+  type DuplicateTopicDto,
+  type LatestTopicQuery,
+  type ListTopicsQuery,
+  type MergeTopicsDto,
+  type MergeTopicsResult,
+  type MoveTopicDto,
+  type ReassignTopicsDto,
+  type ReassignTopicsResult,
+  type ReusableTopicPlaceholderResponse,
+  type ReuseOrCreateTopicDto,
+  TOPIC_CLEANUP_REASONS,
+  type TopicCleanupCandidatesResponse,
+  type TopicCleanupReason,
+  type UpdateTopicDto
 } from '@shared/data/api/schemas/topics'
 import type { CursorPaginationResponse, DataApiDataChangeEffect } from '@shared/data/api/types'
 import type { Topic } from '@shared/data/types/topic'
@@ -52,6 +58,10 @@ const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 const SQLITE_INARRAY_CHUNK = 500
 const SQLITE_INSERT_CHUNK = 100
+const CLEANUP_STALE_MS = 180 * 24 * 60 * 60 * 1000
+const CLEANUP_SMALL_TOPIC_MAX_MESSAGES = 3
+const CLEANUP_TRIVIAL_TEXT_LENGTH = 20
+const CLEANUP_PROMPT_PREFIX_LENGTH = 200
 
 type TopicRow = typeof topicTable.$inferSelect
 type TopicEntitySearchItem = Extract<EntitySearchItem, { type: 'topic' }>
@@ -204,6 +214,141 @@ export class TopicService {
       .all()
 
     return row ? rowToTopic(row.topic) : null
+  }
+
+  /**
+   * Active, unpinned topics that look safe to clean up. Message bodies stay in SQLite: stage 1
+   * reads topic rows, per-topic message counts and short first-prompt keys; stage 2 classifies
+   * only topics with a few messages, in chunks. Duplicates keep a pinned copy, else the most
+   * recently active one.
+   */
+  listCleanupCandidates(now = Date.now()): TopicCleanupCandidatesResponse {
+    const db = application.get('DbService').getDb()
+    const pinnedIds = new Set(
+      db
+        .select({ id: pinTable.entityId })
+        .from(pinTable)
+        .where(eq(pinTable.entityType, 'topic'))
+        .all()
+        .map((row) => row.id)
+    )
+    const topics = db
+      .select({ id: topicTable.id, name: topicTable.name, lastActivityAt: topicTable.lastActivityAt })
+      .from(topicTable)
+      .where(isNull(topicTable.deletedAt))
+      .orderBy(desc(topicTable.lastActivityAt), asc(topicTable.id))
+      .all()
+    // Covered by message_topic_created_idx; every topic owns exactly one virtual root row.
+    const contentCountByTopic = new Map(
+      db
+        .select({ topicId: messageTable.topicId, count: sql<number>`count(*)` })
+        .from(messageTable)
+        .groupBy(messageTable.topicId)
+        .all()
+        .map((row) => [row.topicId, row.count - 1])
+    )
+    const firstPromptByTopic = new Map(
+      db
+        .all<{ topicId: string; promptLength: number; prefix: string; firstAt: number }>(
+          sql`SELECT r.topic_id AS topicId, length(trim(m.searchable_text)) AS promptLength,
+                lower(substr(trim(m.searchable_text), 1, ${CLEANUP_PROMPT_PREFIX_LENGTH})) AS prefix,
+                min(m.created_at) AS firstAt
+              FROM message r JOIN message m ON m.parent_id = r.id
+              WHERE r.parent_id IS NULL AND r.deleted_at IS NULL AND m.role = 'user' AND m.deleted_at IS NULL
+              GROUP BY r.topic_id`
+        )
+        .filter((row) => row.promptLength > 0)
+        .map((row) => [row.topicId, `${row.promptLength}:${row.prefix}`])
+    )
+
+    const reasonsByTopic = new Map<string, Set<TopicCleanupReason>>()
+    const flag = (topicId: string, reason: TopicCleanupReason) => {
+      if (pinnedIds.has(topicId)) return
+      const reasons = reasonsByTopic.get(topicId) ?? new Set()
+      reasons.add(reason)
+      reasonsByTopic.set(topicId, reasons)
+    }
+    // The first topic seen for a key is the one kept: pinned first, then most recently active.
+    const keeperOrder = [...topics.filter((t) => pinnedIds.has(t.id)), ...topics.filter((t) => !pinnedIds.has(t.id))]
+    const flagDuplicates = (
+      keyOf: (topicId: string, name: string) => string | undefined,
+      reason: TopicCleanupReason
+    ) => {
+      const seenKeys = new Set<string>()
+      for (const topic of keeperOrder) {
+        const key = keyOf(topic.id, topic.name)
+        if (!key) continue
+        if (seenKeys.has(key)) flag(topic.id, reason)
+        else seenKeys.add(key)
+      }
+    }
+    flagDuplicates((_, name) => name.trim().toLowerCase() || undefined, 'duplicate_title')
+    flagDuplicates((topicId) => firstPromptByTopic.get(topicId), 'duplicate_prompt')
+
+    const smallTopicIds: string[] = []
+    for (const topic of topics) {
+      const contentCount = contentCountByTopic.get(topic.id) ?? 0
+      if (contentCount === 0) flag(topic.id, 'empty')
+      else if (contentCount <= CLEANUP_SMALL_TOPIC_MAX_MESSAGES && !pinnedIds.has(topic.id))
+        smallTopicIds.push(topic.id)
+      if (topic.lastActivityAt < now - CLEANUP_STALE_MS) flag(topic.id, 'stale')
+    }
+
+    for (let i = 0; i < smallTopicIds.length; i += SQLITE_INARRAY_CHUNK) {
+      const rows = db
+        .select({
+          topicId: messageTable.topicId,
+          role: messageTable.role,
+          status: messageTable.status,
+          textLength: sql<number>`length(trim(${messageTable.searchableText}))`,
+          // Drizzle renders bare column names here, so the correlation spells out the outer table.
+          hasFile: sql<number>`exists (select 1 from chat_message_file_ref f where f.source_id = message.id)`
+        })
+        .from(messageTable)
+        .where(
+          and(
+            inArray(messageTable.topicId, smallTopicIds.slice(i, i + SQLITE_INARRAY_CHUNK)),
+            isNotNull(messageTable.parentId)
+          )
+        )
+        .all()
+      const statsByTopic = new Map<
+        string,
+        { prompts: number; replies: number; failedReplies: number; longest: number; hasFile: boolean }
+      >()
+      for (const row of rows) {
+        const stats = statsByTopic.get(row.topicId) ?? {
+          prompts: 0,
+          replies: 0,
+          failedReplies: 0,
+          longest: 0,
+          hasFile: false
+        }
+        if (row.role === 'user') stats.prompts++
+        if (row.role === 'assistant') {
+          stats.replies++
+          if (row.status === 'error') stats.failedReplies++
+        }
+        stats.longest = Math.max(stats.longest, row.textLength)
+        stats.hasFile ||= row.hasFile === 1
+        statsByTopic.set(row.topicId, stats)
+      }
+      for (const [topicId, stats] of statsByTopic) {
+        if (stats.prompts > 0 && stats.replies === 0) flag(topicId, 'no_reply')
+        else if (stats.replies > 0 && stats.failedReplies === stats.replies) flag(topicId, 'error_only')
+        else if (stats.prompts === 1 && stats.longest < CLEANUP_TRIVIAL_TEXT_LENGTH && !stats.hasFile) {
+          flag(topicId, 'trivial')
+        }
+      }
+    }
+
+    return {
+      candidates: topics.flatMap((topic) => {
+        const reasons = reasonsByTopic.get(topic.id)
+        if (!reasons) return []
+        return [{ topicId: topic.id, reasons: TOPIC_CLEANUP_REASONS.filter((reason) => reasons.has(reason)) }]
+      })
+    }
   }
 
   /** Reuse or create one exact empty placeholder under a serialized write transaction. */
@@ -375,6 +520,149 @@ export class TopicService {
     })
 
     return copiedTopic
+  }
+
+  /**
+   * Merge whole conversations into `dto.targetId` and remove the emptied source topics in one
+   * transaction. Pinned sources are rejected so a merge never drops a pin silently. Callers
+   * hold every topic's dispatch lock (IpcApi `topic.merge`), so no turn lands mid-merge.
+   */
+  merge(dto: MergeTopicsDto): MergeTopicsResult {
+    const sourceIds = [...new Set(dto.sourceIds)]
+    if (sourceIds.includes(dto.targetId)) {
+      throw DataApiErrorFactory.invalidOperation('merge topics', 'the target cannot also be a source')
+    }
+    const topicIds = [dto.targetId, ...sourceIds]
+
+    const topic = application.get('DbService').withWriteTx((tx) => {
+      const rowById = new Map<string, TopicRow>()
+      for (let i = 0; i < topicIds.length; i += SQLITE_INARRAY_CHUNK) {
+        const rows = tx
+          .select()
+          .from(topicTable)
+          .where(and(inArray(topicTable.id, topicIds.slice(i, i + SQLITE_INARRAY_CHUNK)), isNull(topicTable.deletedAt)))
+          .all()
+        for (const row of rows) rowById.set(row.id, row)
+      }
+      const missingId = topicIds.find((id) => !rowById.has(id))
+      if (missingId) throw DataApiErrorFactory.notFound('Topic', missingId)
+      const target = rowById.get(dto.targetId)!
+
+      for (let i = 0; i < sourceIds.length; i += SQLITE_INARRAY_CHUNK) {
+        const [pinned] = tx
+          .select({ id: pinTable.entityId })
+          .from(pinTable)
+          .where(
+            and(
+              eq(pinTable.entityType, 'topic'),
+              inArray(pinTable.entityId, sourceIds.slice(i, i + SQLITE_INARRAY_CHUNK))
+            )
+          )
+          .limit(1)
+          .all()
+        if (pinned) throw DataApiErrorFactory.invalidOperation('merge topics', `topic ${pinned.id} is pinned`)
+      }
+
+      const orderedIds = dto.order === 'manual' ? topicIds : this.sortByFirstMessageTx(tx, topicIds, rowById)
+      for (const sourceId of sourceIds) this.freezeMergedAuthorsTx(tx, rowById.get(sourceId)!, target.assistantId)
+
+      const activeNodeId = getDataService('MessageService').mergeTopicTreesTx(
+        tx,
+        target.id,
+        orderedIds.map((id) => {
+          const row = rowById.get(id)!
+          return {
+            topicId: row.id,
+            activeNodeId: row.activeNodeId,
+            mergedFrom: { topicId: row.id, name: row.name, ...(row.assistantId && { assistantId: row.assistantId }) }
+          }
+        }),
+        { divider: dto.divider }
+      )
+      this.purgeManyByIdsTx(tx, sourceIds, { requireAll: true, targetState: 'active' })
+
+      const [updated] = tx
+        .update(topicTable)
+        .set({ activeNodeId, lastActivityAt: Math.max(...[...rowById.values()].map((row) => row.lastActivityAt)) })
+        .where(eq(topicTable.id, target.id))
+        .returning()
+        .all()
+      return rowToTopic(updated)
+    })
+
+    this.notifyPurged(sourceIds)
+    this.notifyReadModelChange([dto.targetId], 'projection')
+    logger.info('Merged topics', { targetId: dto.targetId, sourceCount: sourceIds.length, order: dto.order })
+
+    return { topic, mergedIds: sourceIds }
+  }
+
+  /** Topic ids by their first message's time; empty topics go last. */
+  private sortByFirstMessageTx(tx: DbOrTx, topicIds: string[], rowById: ReadonlyMap<string, TopicRow>): string[] {
+    const firstAt = new Map<string, number>()
+    for (let i = 0; i < topicIds.length; i += SQLITE_INARRAY_CHUNK) {
+      const rows = tx
+        .select({ topicId: messageTable.topicId, firstAt: sql<number>`min(${messageTable.createdAt})` })
+        .from(messageTable)
+        .where(
+          and(
+            inArray(messageTable.topicId, topicIds.slice(i, i + SQLITE_INARRAY_CHUNK)),
+            isNotNull(messageTable.parentId)
+          )
+        )
+        .groupBy(messageTable.topicId)
+        .all()
+      for (const row of rows) firstAt.set(row.topicId, row.firstAt)
+    }
+    const sortKey = (id: string) => firstAt.get(id) ?? Number.MAX_SAFE_INTEGER
+    return [...topicIds].sort(
+      (a, b) => sortKey(a) - sortKey(b) || rowById.get(a)!.createdAt - rowById.get(b)!.createdAt || a.localeCompare(b)
+    )
+  }
+
+  /**
+   * Replies without an author snapshot render with their topic's live assistant. Freeze the
+   * source assistant onto them before they move, so the merged topic keeps showing who answered.
+   */
+  private freezeMergedAuthorsTx(tx: DbOrTx, source: TopicRow, targetAssistantId: string | null): void {
+    if (!source.assistantId || source.assistantId === targetAssistantId) return
+    const [assistant] = tx
+      .select({ id: assistantTable.id, name: assistantTable.name, emoji: assistantTable.emoji })
+      .from(assistantTable)
+      .where(eq(assistantTable.id, source.assistantId))
+      .limit(1)
+      .all()
+    if (!assistant) return
+
+    const unfrozen = and(
+      eq(messageTable.topicId, source.id),
+      eq(messageTable.role, 'assistant'),
+      isNull(messageTable.messageSnapshot)
+    )
+    const models = tx
+      .select({
+        id: userModelTable.id,
+        providerId: userModelTable.providerId,
+        modelId: userModelTable.modelId,
+        name: userModelTable.name
+      })
+      .from(messageTable)
+      .innerJoin(userModelTable, eq(messageTable.modelId, userModelTable.id))
+      .where(unfrozen)
+      .groupBy(userModelTable.id)
+      .all()
+    for (const model of models) {
+      tx.update(messageTable)
+        .set({
+          messageSnapshot: {
+            ...assistant,
+            model: { id: model.modelId, name: model.name ?? model.modelId, provider: model.providerId }
+          },
+          updatedAt: messageTable.updatedAt
+        })
+        .where(and(unfrozen, eq(messageTable.modelId, model.id)))
+        .run()
+    }
   }
 
   /** Pin state and ordering go through `/pins` and `/topics/:id/order` — not this DTO. */

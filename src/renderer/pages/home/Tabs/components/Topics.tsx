@@ -683,8 +683,16 @@ export function Topics({
     [patchTopic, setActiveTopic, t]
   )
 
-  const handleDeleteTopicFromMenu = useCallback(
-    async (topic: Topic) => {
+  /** Runs `remove` and, when the removed topic was showing, selects its neighbour before `onRemoved`. */
+  const removeTopicFromMenu = useCallback(
+    async (
+      topic: Topic,
+      {
+        remove,
+        onError,
+        onRemoved
+      }: { remove: () => Promise<void>; onError: (err: unknown) => void; onRemoved: () => void }
+    ) => {
       const wasActiveAtStart = topic.id === activeTopicIdRef.current
       const assistantTopicsBeforeDelete = topicsRef.current.filter(
         (candidate) => candidate.assistantId === topic.assistantId
@@ -694,12 +702,10 @@ export function Topics({
         findLatestActive(topicsRef.current.filter((candidate) => candidate.id !== topic.id))
 
       try {
-        await deleteTopicById(topic.id)
+        await remove()
       } catch (err) {
         logger.error('Failed to delete topic', { topicId: topic.id, err })
-        if (isTrashTargetNotFoundError(err)) toast.info(t('recycle_bin.already_moved'))
-        else if (isTrashTopicBusyError(err)) toast.info(t('recycle_bin.move.blocked_generation'))
-        else toast.error(err instanceof Error ? err.message : t('chat.topics.manage.delete.error'))
+        onError(err)
         return
       }
 
@@ -712,20 +718,47 @@ export function Topics({
         if (replacement) setActiveTopic(replacement)
         else clearActiveTopic()
       }
-
-      showRecycleBinUndo({
-        itemName: topic.name.trim() || t('chat.conversation.new'),
-        title: t('common.archived', { name: topic.name.trim() || t('chat.conversation.new') }),
-        onUndo: () =>
-          restoreRecycleBinItem({
-            id: topic.id,
-            restore: restoreTopic,
-            getActive: (id) => dataApiService.get(`/topics/${id}`),
-            refresh: refreshTopics
-          })
-      })
+      onRemoved()
     },
-    [clearActiveTopic, deleteTopicById, refreshTopics, restoreTopic, setActiveTopic, t]
+    [clearActiveTopic, setActiveTopic]
+  )
+
+  const handleDeleteTopicFromMenu = useCallback(
+    (topic: Topic) =>
+      removeTopicFromMenu(topic, {
+        remove: () => deleteTopicById(topic.id),
+        onError: (err) => {
+          if (isTrashTargetNotFoundError(err)) toast.info(t('recycle_bin.already_moved'))
+          else if (isTrashTopicBusyError(err)) toast.info(t('recycle_bin.move.blocked_generation'))
+          else toast.error(err instanceof Error ? err.message : t('chat.topics.manage.delete.error'))
+        },
+        onRemoved: () =>
+          showRecycleBinUndo({
+            itemName: topic.name.trim() || t('chat.conversation.new'),
+            title: t('common.archived', { name: topic.name.trim() || t('chat.conversation.new') }),
+            onUndo: () =>
+              restoreRecycleBinItem({
+                id: topic.id,
+                restore: restoreTopic,
+                getActive: (id) => dataApiService.get(`/topics/${id}`),
+                refresh: refreshTopics
+              })
+          })
+      }),
+    [deleteTopicById, refreshTopics, removeTopicFromMenu, restoreTopic, t]
+  )
+
+  const handleDeletePermanentlyFromMenu = useCallback(
+    (topic: Topic) =>
+      removeTopicFromMenu(topic, {
+        remove: () => deleteTopicById(topic.id, { permanent: true, targetState: 'active' }),
+        onError: (err) => {
+          if (isTrashTopicBusyError(err)) toast.info(t('chat.topics.delete.blocked_generation'))
+          else toast.error(t('chat.topics.manage.delete.error'))
+        },
+        onRemoved: () => toast.success(t('settings.data.trash.permanent_delete.success'))
+      }),
+    [deleteTopicById, removeTopicFromMenu, t]
   )
 
   const handleClearMessages = useCallback((topic: Topic) => clearTopicMessages(topic.id), [clearTopicMessages])
@@ -1635,6 +1668,7 @@ export function Topics({
             onAutoRename={handleAutoRename}
             onClearMessages={handleClearMessages}
             onDeleteFromMenu={handleDeleteTopicFromMenu}
+            onDeletePermanentlyFromMenu={handleDeletePermanentlyFromMenu}
             onOpenInNewTab={tabs && !isWindowFrame ? openTopicInNewTab : undefined}
             onOpenInNewWindow={tabs ? openTopicInNewWindow : undefined}
             onMoveToAssistant={handleMoveTopicToAssistant}
@@ -1731,6 +1765,7 @@ interface TopicListBodyProps {
   onAutoRename: (topic: Topic) => Promise<void>
   onClearMessages: (topic: Topic) => void
   onDeleteFromMenu: (topic: Topic) => Promise<void>
+  onDeletePermanentlyFromMenu: (topic: Topic) => Promise<void>
   onMoveToAssistant: (topic: Topic, assistantId: string) => void | Promise<void>
   onOpenInNewTab?: (topic: Topic) => void
   onOpenInNewWindow?: (topic: Topic) => void
@@ -1759,6 +1794,7 @@ function TopicListBody(props: TopicListBodyProps) {
     onAutoRename,
     onClearMessages,
     onDeleteFromMenu,
+    onDeletePermanentlyFromMenu,
     onMoveToAssistant,
     onOpenInNewTab,
     onOpenInNewWindow,
@@ -1782,6 +1818,7 @@ function TopicListBody(props: TopicListBodyProps) {
       onAutoRename,
       onClearMessages,
       onDeleteFromMenu,
+      onDeletePermanentlyFromMenu,
       onMoveToAssistant,
       onOpenInNewTab,
       onOpenInNewWindow,
@@ -1802,6 +1839,7 @@ function TopicListBody(props: TopicListBodyProps) {
       onAutoRename,
       onClearMessages,
       onDeleteFromMenu,
+      onDeletePermanentlyFromMenu,
       onMoveToAssistant,
       onOpenInNewTab,
       onOpenInNewWindow,
@@ -1853,6 +1891,7 @@ const TopicRow = memo(function TopicRow({
   onAutoRename,
   onClearMessages,
   onDeleteFromMenu,
+  onDeletePermanentlyFromMenu,
   onMoveToAssistant,
   onOpenInNewTab,
   onOpenInNewWindow,
@@ -1925,6 +1964,7 @@ const TopicRow = memo(function TopicRow({
     onClearMessages,
     onCopyImage: (topic) => onRequestTopicImageAction('copy', topic),
     onDelete: onDeleteFromMenu,
+    onDeletePermanently: onDeletePermanentlyFromMenu,
     onExportImage: (topic) => onRequestTopicImageAction('export', topic),
     onMoveToAssistant,
     onOpenInNewTab,

@@ -13,6 +13,7 @@ import { DataApiErrorFactory } from '@shared/data/api/errors'
 import type { Assistant } from '@shared/data/types/assistant'
 import type { Topic } from '@shared/data/types/topic'
 import { IpcError } from '@shared/ipc/errors/IpcError'
+import { topicErrorCodes } from '@shared/ipc/errors/topic'
 import { trashErrorCodes } from '@shared/ipc/errors/trash'
 
 const hookMocks = vi.hoisted(() => ({
@@ -21,9 +22,11 @@ const hookMocks = vi.hoisted(() => ({
   clearTopicMessagesTrigger: vi.fn(),
   deleteTopic: vi.fn(),
   deleteTopics: vi.fn(),
+  deleteTopicsPermanently: vi.fn(),
   batchUpdateTopics: vi.fn(),
   finishTopicRenaming: vi.fn(),
   getTopicMessages: vi.fn(),
+  mergeTopics: vi.fn(),
   promptShow: vi.fn(),
   refetchTopics: vi.fn(),
   saveToKnowledge: vi.fn(),
@@ -208,6 +211,8 @@ vi.mock('@renderer/hooks/useTopic', () => ({
     batchUpdateTopics: hookMocks.batchUpdateTopics,
     deleteTopic: hookMocks.deleteTopic,
     deleteTopics: hookMocks.deleteTopics,
+    deleteTopicsPermanently: hookMocks.deleteTopicsPermanently,
+    mergeTopics: hookMocks.mergeTopics,
     restoreTopic: hookMocks.restoreTopic,
     updateTopic: hookMocks.updateTopic
   }),
@@ -287,6 +292,7 @@ vi.mock('react-i18next', () => ({
         'chat.topics.copy.md': 'Copy as Markdown',
         'chat.topics.copy.plain_text': 'Copy as Plain Text',
         'chat.topics.copy.title': 'Copy',
+        'chat.topics.delete.blocked_generation': 'Stop generation before deleting this conversation.',
         'chat.topics.edit.title': 'Edit conversation name',
         'chat.topics.export.image': 'Export as Image',
         'chat.topics.export.joplin': 'Export to Joplin',
@@ -330,6 +336,7 @@ vi.mock('react-i18next', () => ({
         'history.records.bulkDeleteTopics.title': 'Delete selected conversations',
         'history.records.bulkExport': 'Export JSON',
         'history.records.bulkExportTopics.success': 'Exported {{count}} conversation(s) as ChatGPT JSON',
+        'history.records.bulkMerge': 'Merge',
         'history.records.bulkMove': 'Batch Move',
         'history.records.bulkMoveTopics.confirm': 'Move',
         'history.records.bulkMoveTopics.description':
@@ -346,8 +353,25 @@ vi.mock('react-i18next', () => ({
         'history.records.empty.title': 'No conversations',
         'history.records.loading.description': 'Loading conversation list.',
         'history.records.loading.title': 'Loading conversations',
+        'history.records.mergeTopics.busy': 'Stop generation before merging these conversations.',
+        'history.records.mergeTopics.confirm': 'Merge',
+        'history.records.mergeTopics.description': 'Combine {{count}} conversations into one.',
+        'history.records.mergeTopics.divider.label': 'Separate with context dividers',
+        'history.records.mergeTopics.order.chronological': 'By start time',
+        'history.records.mergeTopics.order.label': 'Order',
+        'history.records.mergeTopics.order.manual': 'Custom order',
+        'history.records.mergeTopics.order.move_down': 'Move down',
+        'history.records.mergeTopics.order.move_up': 'Move up',
+        'history.records.mergeTopics.success': 'Merged {{count}} conversations into {{name}}',
+        'history.records.mergeTopics.target': 'Merge into',
+        'history.records.mergeTopics.title': 'Merge conversations',
         'history.records.searchTopic': 'Search conversations...',
         'history.records.shortTitle': 'History',
+        'history.records.cleanup.hint': '{{count}} conversation(s) look unused.',
+        'history.records.cleanup.reason.duplicate_title': 'Duplicate title',
+        'history.records.cleanup.reason.empty': 'Empty',
+        'history.records.cleanup.reason.stale': 'Inactive 6+ months',
+        'history.records.cleanup.toggle': 'Find unused',
         'history.records.clearSearch': 'Clear search',
         'history.records.filter.statusLabel': 'Status',
         'history.records.filter.unlinkedAssistant': 'Unlinked assistant',
@@ -357,6 +381,8 @@ vi.mock('react-i18next', () => ({
         'history.records.table.time': 'Time',
         'history.records.title': 'Conversation history',
         'notes.save': 'Save to notes',
+        'settings.data.trash.permanent_delete.batch_success': 'Permanently deleted {{count}} item(s)',
+        'settings.data.trash.permanent_delete.success': 'Permanently deleted',
         'selector.common.pinned_title': 'Pinned'
       }
       const options = typeof fallbackOrOptions === 'object' ? fallbackOrOptions : maybeOptions
@@ -366,6 +392,7 @@ vi.mock('react-i18next', () => ({
         .replace('{{count}}', String(options?.count ?? ''))
         .replace('{{failed}}', String(options?.failed ?? ''))
         .replace('{{moved}}', String(options?.moved ?? ''))
+        .replace('{{name}}', String(options?.name ?? ''))
         .replace('{{total}}', String(options?.total ?? ''))
     }
   })
@@ -459,6 +486,18 @@ function setupAssistantHistory({
 const flushAnimationFrame = () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
 const flushCommandMenuAction = flushAnimationFrame
 
+const createThreeTopics = () => [
+  createTopic(),
+  createTopic({ id: 'topic-beta', name: 'Beta topic', orderKey: 'b' }),
+  createTopic({ id: 'topic-gamma', name: 'Gamma topic', orderKey: 'c' })
+]
+
+const getTopicRow = (name: string) => screen.getByText(name).closest('[role="row"]') as HTMLElement
+
+function selectTopicRows(...names: string[]) {
+  for (const name of names) fireEvent.click(within(getTopicRow(name)).getByRole('checkbox'))
+}
+
 async function clickBulkDelete() {
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: /Batch Archive/ }))
@@ -508,6 +547,8 @@ describe('HistoryRecordsView assistant mode', () => {
     hookMocks.restoreTopic.mockResolvedValue(undefined)
     hookMocks.deleteTopics.mockReset()
     hookMocks.deleteTopics.mockResolvedValue({ deletedIds: ['topic-alpha'], deletedCount: 1 })
+    hookMocks.deleteTopicsPermanently.mockReset()
+    hookMocks.mergeTopics.mockReset()
     hookMocks.batchUpdateTopics.mockReset()
     hookMocks.batchUpdateTopics.mockResolvedValue([])
     hookMocks.cancelTopicRenaming.mockReset()
@@ -1798,5 +1839,188 @@ describe('HistoryRecordsView assistant mode', () => {
     expect(onActiveRecordChange).not.toHaveBeenCalled()
     expect(recycleBinFeedbackMocks.showRecycleBinUndo).not.toHaveBeenCalled()
     expect(toast.info).toHaveBeenCalledWith('Already in Recycle Bin')
+  })
+
+  it('permanently deletes a topic from the history row context menu only through a confirmation', async () => {
+    const user = userEvent.setup()
+    const { onActiveRecordChange } = setupAssistantHistory({
+      activeRecordId: 'topic-alpha',
+      topics: [createTopic(), createTopic({ id: 'topic-beta', name: 'Beta topic' })]
+    })
+
+    const alphaMenu = screen.getByText('Alpha topic').closest('[data-testid="context-menu"]')
+    const menuContent = alphaMenu?.querySelector('[data-testid="context-menu-content"]')
+    await user.click(within(menuContent as HTMLElement).getByRole('button', { name: 'Delete' }))
+    await act(async () => {
+      await flushCommandMenuAction()
+      await flushAnimationFrame()
+    })
+
+    expect(confirmActionShow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: 'Delete Conversations', danger: true })
+    )
+    expect(hookMocks.deleteTopic).toHaveBeenCalledExactlyOnceWith('topic-alpha', {
+      permanent: true,
+      targetState: 'active'
+    })
+    expect(onActiveRecordChange).toHaveBeenCalledWith(expect.objectContaining({ id: 'topic-beta' }))
+    expect(recycleBinFeedbackMocks.showRecycleBinUndo).not.toHaveBeenCalled()
+    expect(toast.success).toHaveBeenCalledWith('Permanently deleted')
+  })
+
+  it('permanently deletes the selected topics after confirmation without offering Undo', async () => {
+    hookMocks.deleteTopicsPermanently.mockResolvedValue({ deletedIds: ['topic-alpha', 'topic-beta'] })
+    const { onActiveRecordChange } = setupAssistantHistory({
+      activeRecordId: 'topic-alpha',
+      topics: createThreeTopics()
+    })
+
+    selectTopicRows('Alpha topic', 'Beta topic')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (2)' }))
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Delete 2 selected conversation(s)?')
+    expect(hookMocks.deleteTopicsPermanently).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    })
+
+    expect(hookMocks.deleteTopicsPermanently).toHaveBeenCalledExactlyOnceWith(['topic-alpha', 'topic-beta'])
+    expect(hookMocks.deleteTopics).not.toHaveBeenCalled()
+    expect(onActiveRecordChange).toHaveBeenCalledWith(expect.objectContaining({ id: 'topic-gamma' }))
+    expect(recycleBinFeedbackMocks.showRecycleBinBatchUndo).not.toHaveBeenCalled()
+    expect(toast.success).toHaveBeenCalledWith('Permanently deleted 2 item(s)')
+  })
+
+  it('keeps the selection when a topic being permanently deleted is still generating', async () => {
+    hookMocks.deleteTopicsPermanently.mockRejectedValue(
+      new IpcError(trashErrorCodes.TRASH_TOPIC_BUSY, 'Topic is busy', { topicIds: ['topic-beta'] })
+    )
+    const { onActiveRecordChange } = setupAssistantHistory({
+      activeRecordId: 'topic-alpha',
+      topics: createThreeTopics()
+    })
+
+    selectTopicRows('Alpha topic', 'Beta topic')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (2)' }))
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }))
+    })
+
+    expect(toast.info).toHaveBeenCalledWith('Stop generation before deleting this conversation.')
+    expect(hookMocks.refetchTopics).toHaveBeenCalledOnce()
+    expect(onActiveRecordChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Delete (2)' })).toBeEnabled()
+  })
+
+  it('merges the selected topics into the chosen one and continues the open conversation there', async () => {
+    hookMocks.mergeTopics.mockResolvedValue({
+      topic: createTopic({ id: 'topic-gamma', name: 'Gamma topic' }),
+      mergedIds: ['topic-alpha']
+    })
+    const { onActiveRecordChange } = setupAssistantHistory({
+      activeRecordId: 'topic-alpha',
+      topics: createThreeTopics()
+    })
+
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled()
+    selectTopicRows('Alpha topic', 'Gamma topic')
+    fireEvent.click(screen.getByRole('button', { name: 'Merge (2)' }))
+
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Combine 2 conversations into one.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Gamma topic' }))
+    fireEvent.click(within(dialog).getByRole('switch'))
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Merge' }))
+    })
+
+    expect(hookMocks.mergeTopics).toHaveBeenCalledExactlyOnceWith({
+      targetId: 'topic-gamma',
+      sourceIds: ['topic-alpha'],
+      order: 'chronological',
+      divider: false
+    })
+    // Not the adjacent survivor (Beta): the merged conversation continues in the target.
+    expect(onActiveRecordChange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'topic-gamma' }))
+    expect(toast.success).toHaveBeenCalledWith('Merged 2 conversations into Gamma topic')
+  })
+
+  it('merges in the custom order arranged in the dialog', async () => {
+    hookMocks.mergeTopics.mockResolvedValue({ topic: createTopic(), mergedIds: ['topic-gamma', 'topic-beta'] })
+    setupAssistantHistory({ topics: createThreeTopics() })
+
+    selectTopicRows('Alpha topic', 'Beta topic', 'Gamma topic')
+    fireEvent.click(screen.getByRole('button', { name: 'Merge (3)' }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Custom order' }))
+
+    const order = within(dialog).getByRole('list', { name: 'Order' })
+    const gammaItem = within(order).getByText('Gamma topic').closest('li') as HTMLElement
+    fireEvent.click(within(gammaItem).getByRole('button', { name: 'Move up' }))
+    expect(
+      within(order)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toEqual(['1Alpha topic', '2Gamma topic', '3Beta topic'])
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Merge' }))
+    })
+
+    expect(hookMocks.mergeTopics).toHaveBeenCalledExactlyOnceWith({
+      targetId: 'topic-alpha',
+      sourceIds: ['topic-gamma', 'topic-beta'],
+      order: 'manual',
+      divider: true
+    })
+  })
+
+  it('keeps the selection and explains why when a merged topic is still generating', async () => {
+    hookMocks.mergeTopics.mockRejectedValue(
+      new IpcError(topicErrorCodes.TOPIC_BUSY, 'Topic is busy', { topicIds: ['topic-beta'] })
+    )
+    const { onActiveRecordChange } = setupAssistantHistory({
+      activeRecordId: 'topic-alpha',
+      topics: createThreeTopics()
+    })
+
+    selectTopicRows('Alpha topic', 'Beta topic')
+    fireEvent.click(screen.getByRole('button', { name: 'Merge (2)' }))
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge' }))
+    })
+
+    expect(toast.info).toHaveBeenCalledWith('Stop generation before merging these conversations.')
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(onActiveRecordChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Merge (2)' })).toBeEnabled()
+  })
+
+  it('lists only live unused conversations with their reasons while Find unused is on', () => {
+    MockUseDataApiUtils.mockQueryData('/topics/cleanup-candidates', {
+      candidates: [
+        { topicId: 'topic-gamma', reasons: ['stale', 'duplicate_title'] },
+        { topicId: 'topic-alpha', reasons: ['empty'] },
+        { topicId: 'topic-already-archived', reasons: ['empty'] }
+      ]
+    })
+    setupAssistantHistory({ topics: createThreeTopics() })
+    const listedTitles = () => ['Alpha topic', 'Beta topic', 'Gamma topic'].filter((name) => screen.queryByText(name))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Find unused' }))
+
+    expect(listedTitles()).toEqual(['Alpha topic', 'Gamma topic'])
+    expect(screen.getByText('2 conversation(s) look unused.')).toBeInTheDocument()
+    expect(within(getTopicRow('Alpha topic')).getByText('Empty')).toBeInTheDocument()
+    expect(within(getTopicRow('Gamma topic')).getByText('Duplicate title')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Inactive 6\+ months/ }))
+    expect(listedTitles()).toEqual(['Gamma topic'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Find unused' }))
+    expect(listedTitles()).toEqual(['Alpha topic', 'Beta topic', 'Gamma topic'])
+    expect(screen.queryByText('Empty')).not.toBeInTheDocument()
   })
 })

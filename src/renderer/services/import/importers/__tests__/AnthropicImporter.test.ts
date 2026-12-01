@@ -81,7 +81,31 @@ describe('AnthropicImporter', () => {
       })
       expect(assistantMessage.role).toBe('assistant')
       expect(assistantMessage.parts).toEqual([{ type: 'text', text: 'Hi there' }])
-      expect(assistantMessage.model).toMatchObject({ provider: 'anthropic', id: 'claude-sonnet-4-6' })
+      // The bulk export names no model, so the reply is labelled Claude without inventing a version.
+      expect(assistantMessage.model).toEqual({ id: 'claude', name: 'Claude', provider: 'anthropic' })
+    })
+
+    it('labels replies with the model the export names, per message before per conversation', async () => {
+      const result = await importer.parse(
+        JSON.stringify([
+          conversation({
+            model: 'claude-opus-4-1',
+            chat_messages: [
+              textMessage('human', 'Hello'),
+              textMessage('assistant', 'Default model reply', { parent_message_uuid: 'msg-human-Hello' }),
+              textMessage('assistant', 'Message model reply', { model: 'claude-3-5-haiku' })
+            ]
+          })
+        ])
+      )
+
+      const [, conversationDefault, messageModel] = result.conversations[0].messages
+      expect(conversationDefault.model).toEqual({
+        id: 'claude-opus-4-1',
+        name: 'claude-opus-4-1',
+        provider: 'anthropic'
+      })
+      expect(messageModel.model).toEqual({ id: 'claude-3-5-haiku', name: 'claude-3-5-haiku', provider: 'anthropic' })
     })
 
     it('keeps text content blocks separate and ignores the flat text field', async () => {

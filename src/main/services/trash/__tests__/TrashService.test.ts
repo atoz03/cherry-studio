@@ -137,7 +137,7 @@ describe('TrashService', () => {
 
     await expect(new TrashService().archiveTopics(['topic-b', 'topic-a'])).rejects.toEqual(
       expect.objectContaining({
-        name: 'TopicArchiveBusyError',
+        name: 'TopicBusyError',
         topicIds: ['topic-b']
       })
     )
@@ -151,7 +151,7 @@ describe('TrashService', () => {
       return operation()
     })
     await expect(new TrashService().deleteActiveTopicsPermanently(['topic-a'])).rejects.toMatchObject({
-      name: 'TopicArchiveBusyError',
+      name: 'TopicBusyError',
       topicIds: ['topic-a']
     })
     expect(topicService.deleteByIds).not.toHaveBeenCalled()
@@ -162,7 +162,7 @@ describe('TrashService', () => {
     busyTopicIds.add('topic-a')
 
     await expect(new TrashService().archiveAssistant('assistant-a', true)).rejects.toMatchObject({
-      name: 'TopicArchiveBusyError',
+      name: 'TopicBusyError',
       topicIds: ['topic-a']
     })
 

@@ -1,11 +1,17 @@
 import { loggerService } from '@logger'
 import i18n from '@renderer/i18n/resolver'
-import type { DynamicToolUIPart, ReasoningUIPart } from '@shared/data/types/message'
+import type { DynamicToolUIPart, ModelSnapshot, ReasoningUIPart } from '@shared/data/types/message'
 import { withCherryMeta } from '@shared/data/types/uiParts'
 
 import type { ConversationImporter, ImportConversation, ImportMessageNode, ImportResult } from '../types'
 
 const logger = loggerService.withContext('AnthropicImporter')
+
+/** Replies whose export names no model still show they came from Claude, without guessing a version. */
+const toClaudeModel = (model: unknown): ModelSnapshot =>
+  typeof model === 'string' && model.trim()
+    ? { id: model.trim(), name: model.trim(), provider: 'anthropic' }
+    : { id: 'claude', name: 'Claude', provider: 'anthropic' }
 
 interface AnthropicToolResultContent {
   text: string
@@ -54,6 +60,8 @@ interface AnthropicMessage {
   text: string
   content: AnthropicContentBlock[]
   sender: 'human' | 'assistant'
+  /** Absent from the bulk `conversations.json` export; present in some per-conversation exports. */
+  model?: string
 }
 
 interface AnthropicConversation {
@@ -62,6 +70,7 @@ interface AnthropicConversation {
   summary: string
   created_at: string
   chat_messages: AnthropicMessage[]
+  model?: string
 }
 
 /**
@@ -143,7 +152,11 @@ export class AnthropicImporter implements ConversationImporter {
    * Create a v2 import message from an Anthropic message.
    * Handles text, thinking, tool_use, and tool_result content blocks.
    */
-  private createMessage(anthropicMessage: AnthropicMessage, parentSourceId?: string): ImportMessageNode {
+  private createMessage(
+    anthropicMessage: AnthropicMessage,
+    parentSourceId: string | undefined,
+    conversationModel: string | undefined
+  ): ImportMessageNode {
     const role = anthropicMessage.sender === 'human' ? 'user' : 'assistant'
     const parts: ImportMessageNode['parts'] = []
     const contentBlocks = anthropicMessage.content
@@ -228,18 +241,7 @@ export class AnthropicImporter implements ConversationImporter {
       ...(parentSourceId ? { parentSourceId } : {}),
       role,
       parts,
-      // Anthropic's conversations.json export carries no per-message model field
-      // (chat_messages only expose uuid/text/content/sender/timestamps/attachments/files),
-      // so assistant messages are tagged with a default Claude model purely so the
-      // Claude logo renders. Mirrors ChatgptImporter's hard-coded gpt-5 default.
-      ...(role === 'assistant' && {
-        model: {
-          id: 'claude-sonnet-4-6',
-          provider: 'anthropic',
-          name: 'Claude Sonnet 4.6',
-          group: 'Claude 4.6'
-        }
-      })
+      ...(role === 'assistant' && { model: toClaudeModel(anthropicMessage.model ?? conversationModel) })
     }
   }
 
@@ -269,7 +271,9 @@ export class AnthropicImporter implements ConversationImporter {
       return parentSourceId
     }
 
-    const messages = usableMessages.map((message) => this.createMessage(message, resolveParentSourceId(message)))
+    const messages = usableMessages.map((message) =>
+      this.createMessage(message, resolveParentSourceId(message), conversation.model)
+    )
 
     return {
       name,

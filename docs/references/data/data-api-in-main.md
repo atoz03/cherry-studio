@@ -114,7 +114,10 @@ Archive retains the conversation for restore; confirmed permanent deletion remov
 it and its messages atomically. The existing DataApi permanent-delete endpoint
 accepts only archived conversations, so stale Recycle Bin views cannot delete
 already-restored conversations. UI archive and permanent-delete actions use
-separate labels, busy hints, and confirmation policies.
+separate labels, busy hints, and confirmation policies. Merging conversations follows
+the same split: the `topic.merge` IPC handler takes the same topic locks
+(`src/main/services/topicLocks.ts`) and rejects unsettled generation before calling
+the DB-only `TopicService.merge`.
 
 ### Cross-Service Table Access
 

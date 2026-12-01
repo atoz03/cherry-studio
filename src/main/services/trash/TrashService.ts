@@ -3,6 +3,7 @@ import { assistantDataService } from '@data/services/AssistantService'
 import { topicService } from '@data/services/TopicService'
 import { loggerService } from '@logger'
 import { BaseService, DependsOn, Injectable, Phase, ServicePhase } from '@main/core/lifecycle'
+import { assertTopicsSettled, withTopicLocks } from '@main/services/topicLocks'
 import type { DeleteAssistantResult } from '@shared/data/api/schemas/assistants'
 import { isTerminalStatus, type TerminalJobStatus } from '@shared/data/api/schemas/jobs'
 import type { DeleteTopicsResult } from '@shared/data/api/schemas/topics'
@@ -11,16 +12,6 @@ import { trashPurgeJobHandler } from './trashPurgeJobHandler'
 
 const logger = loggerService.withContext('TrashService')
 const RETRY_ASSISTANT_ARCHIVE = Symbol('retry-assistant-archive')
-
-export class TopicArchiveBusyError extends Error {
-  readonly topicIds: string[]
-
-  constructor(topicIds: string[]) {
-    super(`Cannot archive topics with unsettled work: ${topicIds.join(', ')}`)
-    this.name = 'TopicArchiveBusyError'
-    this.topicIds = topicIds
-  }
-}
 
 /**
  * Owns trash lifecycle commands and retention purge. Archive commands coordinate
@@ -97,16 +88,16 @@ export class TrashService extends BaseService {
 
   async archiveTopics(topicIds: string[]): Promise<DeleteTopicsResult> {
     const ids = [...new Set(topicIds)].sort()
-    return this.withTopicLocks(ids, async () => {
-      this.assertTopicsSettled(ids)
+    return withTopicLocks(ids, async () => {
+      assertTopicsSettled(ids)
       return topicService.deleteByIds(ids)
     })
   }
 
   async deleteActiveTopicsPermanently(topicIds: string[]): Promise<DeleteTopicsResult> {
     const ids = [...new Set(topicIds)].sort()
-    return this.withTopicLocks(ids, () => {
-      this.assertTopicsSettled(ids)
+    return withTopicLocks(ids, () => {
+      assertTopicsSettled(ids)
       return topicService.deleteByIds(ids, { permanent: true, targetState: 'active' })
     })
   }
@@ -132,31 +123,15 @@ export class TrashService extends BaseService {
   private async withStableAssistantTopics<T>(assistantId: string, archive: () => T): Promise<T> {
     for (;;) {
       const topicIds = topicService.listActiveIdsByAssistant(assistantId)
-      const result = await this.withTopicLocks(topicIds, async () => {
+      const result = await withTopicLocks(topicIds, async () => {
         const currentTopicIds = topicService.listActiveIdsByAssistant(assistantId)
         if (!this.sameIds(topicIds, currentTopicIds)) return RETRY_ASSISTANT_ARCHIVE
 
-        this.assertTopicsSettled(topicIds)
+        assertTopicsSettled(topicIds)
         return archive()
       })
       if (result !== RETRY_ASSISTANT_ARCHIVE) return result
     }
-  }
-
-  private withTopicLocks<T>(topicIds: string[], operation: () => T | Promise<T>): Promise<T> {
-    const streamManager = application.get('AiStreamManager')
-    const acquire = (index: number): Promise<T> => {
-      const topicId = topicIds[index]
-      if (!topicId) return Promise.resolve(operation())
-      return streamManager.withDispatchLock(topicId, () => acquire(index + 1))
-    }
-    return acquire(0)
-  }
-
-  private assertTopicsSettled(topicIds: string[]): void {
-    const streamManager = application.get('AiStreamManager')
-    const busyTopicIds = topicIds.filter((topicId) => streamManager.hasUnsettledTopicWork(topicId))
-    if (busyTopicIds.length > 0) throw new TopicArchiveBusyError(busyTopicIds)
   }
 
   private sameIds(first: string[], second: string[]): boolean {

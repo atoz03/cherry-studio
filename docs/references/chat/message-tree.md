@@ -1,5 +1,5 @@
 ---
-description: 'Message-tree model for topic chat: adjacency list, virtual root, sibling groups, invariants, delete semantics'
+description: 'Message-tree model for topic chat: adjacency list, virtual root, sibling groups, invariants, delete and merge semantics'
 sources:
   - src/main/data/db/schemas/message.ts
   - src/main/data/services/MessageService.ts
@@ -118,6 +118,31 @@ they become first-turn nodes.)
 > in-set child's `parentId` mid-delete, transiently creating a second `parentId = NULL`
 > row that violates the index (a reachable crash when deleting any multi-model topic).
 > `PRAGMA defer_foreign_keys` does not help — it defers FK *checking*, not the action.
+
+## Merge semantics
+
+The IpcApi route `topic.merge` folds whole source topics into a target topic.
+`TopicService.merge` runs it in one write transaction and then permanently deletes the
+sources; `MessageService.mergeTopicTreesTx` rewires the trees.
+
+- **Order.** `chronological` orders the target and the sources by their first message (empty
+  topics last). `manual` keeps the target first, then the sources as listed.
+- **Chaining.** The first non-empty conversation stays under the target's virtual root. Each
+  later one is re-parented below the previous conversation's active node, or its newest leaf
+  when it has none. Non-root rows move with their ids, so side branches, sibling groups and
+  file refs come along. Only the source virtual roots stay behind; they go when the source
+  topics are purged.
+- **Divider.** With `divider` set, each later conversation hangs below a hidden `data-clear`
+  user row whose `mergedFrom` names its source topic, so it keeps its own model context.
+  Without one, the conversations continue as one context, and the moved rows' context
+  anchors are cleared because their ancestors changed.
+- **Authors.** Source replies without an author snapshot get one from the source assistant
+  before they move, so they keep showing who answered.
+- **Result.** The target's `activeNodeId` becomes the last conversation's active node, and
+  its `lastActivityAt` the newest among the merged topics.
+- **Guards.** The IPC handler holds the dispatch lock of every involved topic and rejects the
+  merge with `TOPIC_BUSY` while any of them still has a turn in flight. The service rejects
+  pinned sources and a target listed as a source.
 
 ## Consumer contract
 

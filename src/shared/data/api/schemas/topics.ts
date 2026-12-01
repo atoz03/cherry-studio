@@ -152,6 +152,62 @@ export interface ReusableTopicPlaceholderResponse {
   created: boolean
 }
 
+/**
+ * DTO for merging whole conversations into one target topic (IpcApi `topic.merge`).
+ *
+ * `chronological` orders conversations by their first message; `manual` keeps the
+ * target's conversation first, then `sourceIds` in the given order. With `divider`,
+ * each merged-in conversation starts behind a clear-context divider, so it keeps its
+ * own model context. Source topics are removed once their messages moved.
+ */
+export const MergeTopicsSchema = z.strictObject({
+  targetId: z.string().min(1),
+  sourceIds: z.array(z.string().min(1)).min(1),
+  order: z.enum(['chronological', 'manual']),
+  divider: z.boolean().default(true)
+})
+export type MergeTopicsDto = z.infer<typeof MergeTopicsSchema>
+
+export interface MergeTopicsResult {
+  /** The target topic after the merge. */
+  topic: Topic
+  /** Source topics that were merged in and removed. */
+  mergedIds: string[]
+}
+
+/**
+ * Why a topic looks safe to clean up. Detection only — the user reviews every candidate.
+ * - `empty`: no messages.
+ * - `no_reply`: prompts that never got an assistant reply.
+ * - `error_only`: every assistant reply failed.
+ * - `trivial`: a single short exchange without attachments.
+ * - `duplicate_title` / `duplicate_prompt`: same name / first prompt as a more recently active topic.
+ * - `stale`: no activity for 180 days.
+ */
+export const TOPIC_CLEANUP_REASONS = [
+  'empty',
+  'no_reply',
+  'error_only',
+  'trivial',
+  'duplicate_title',
+  'duplicate_prompt',
+  'stale'
+] as const
+export type TopicCleanupReason = (typeof TOPIC_CLEANUP_REASONS)[number]
+
+export interface TopicCleanupCandidate {
+  topicId: string
+  reasons: TopicCleanupReason[]
+}
+
+/**
+ * Response for `GET /topics/cleanup-candidates`, most recently active first. Not named
+ * `items`: that shape reads as a paginated collection to the data-change typing.
+ */
+export interface TopicCleanupCandidatesResponse {
+  candidates: TopicCleanupCandidate[]
+}
+
 export const DeleteTopicQuerySchema = z.strictObject({
   /** DataApi owns only the DB-only purge path; archiving is an IpcApi lifecycle command. */
   permanent: z.literal(true)
@@ -213,6 +269,19 @@ export type TopicSchemas = {
     GET: {
       query?: LatestTopicQuery
       response: LatestTopicResponse
+    }
+  }
+
+  /**
+   * Active, unpinned topics that look safe to clean up, with every matching reason. Runs
+   * only when requested and never removes anything. Declared before `/topics/:id` and
+   * matched exactly by the server router.
+   *
+   * @example GET /topics/cleanup-candidates
+   */
+  '/topics/cleanup-candidates': {
+    GET: {
+      response: TopicCleanupCandidatesResponse
     }
   }
 

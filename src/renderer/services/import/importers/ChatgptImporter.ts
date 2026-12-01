@@ -1,5 +1,6 @@
 import { loggerService } from '@logger'
 import i18n from '@renderer/i18n/resolver'
+import type { ModelSnapshot } from '@shared/data/types/message'
 
 import type { ConversationImporter, ImportConversation, ImportMessageNode, ImportResult } from '../types'
 
@@ -23,6 +24,12 @@ const normalizeExportText = (text: string): string =>
 const extractTextParts = (parts: unknown[] = []): string[] =>
   parts.filter((part): part is string => typeof part === 'string')
 
+/** Replies whose export names no model still show they came from ChatGPT, without guessing a version. */
+const toChatgptModel = (slug: unknown): ModelSnapshot =>
+  typeof slug === 'string' && slug.trim()
+    ? { id: slug.trim(), name: slug.trim(), provider: 'openai' }
+    : { id: 'chatgpt', name: 'ChatGPT', provider: 'openai' }
+
 /**
  * ChatGPT Export Format Types
  */
@@ -33,6 +40,9 @@ interface ChatGPTMessage {
   content: {
     content_type: string
     parts?: unknown[]
+  }
+  metadata?: {
+    model_slug?: string
   }
 }
 
@@ -47,6 +57,7 @@ interface ChatGPTConversation {
   create_time: number
   mapping: Record<string, ChatGPTNode>
   current_node?: string
+  default_model_slug?: string
 }
 
 /**
@@ -132,7 +143,8 @@ export class ChatgptImporter implements ConversationImporter {
   private createMessage(
     sourceId: string,
     parentSourceId: string | undefined,
-    chatgptMessage: ChatGPTMessage
+    chatgptMessage: ChatGPTMessage,
+    defaultModelSlug: string | undefined
   ): ImportMessageNode {
     const role = this.mapRole(chatgptMessage.author.role)
 
@@ -147,14 +159,8 @@ export class ChatgptImporter implements ConversationImporter {
       ...(parentSourceId ? { parentSourceId } : {}),
       role,
       parts: [{ type: 'text', text: content }],
-      // Set model for assistant messages to display GPT-5 logo
       ...(role === 'assistant' && {
-        model: {
-          id: 'gpt-5',
-          provider: 'openai',
-          name: 'GPT-5',
-          group: 'gpt-5'
-        }
+        model: toChatgptModel(chatgptMessage.metadata?.model_slug ?? defaultModelSlug)
       })
     }
   }
@@ -179,7 +185,9 @@ export class ChatgptImporter implements ConversationImporter {
     }
     const messages = Object.entries(conversation.mapping).flatMap(([sourceId, node]) => {
       if (!importedNodeIds.has(sourceId) || !node.message) return []
-      return [this.createMessage(sourceId, resolveImportedNodeId(node.parent), node.message)]
+      return [
+        this.createMessage(sourceId, resolveImportedNodeId(node.parent), node.message, conversation.default_model_slug)
+      ]
     })
 
     return {

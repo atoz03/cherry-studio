@@ -46,6 +46,10 @@ export const topicHandlers: HandlersFor<TopicSchemas> = {
     }
   },
 
+  '/topics/cleanup-candidates': {
+    GET: async () => topicService.listCleanupCandidates()
+  },
+
   '/topics/reusable-placeholder': {
     POST: async ({ body }) => {
       const parsed = ReuseOrCreateTopicSchema.parse(body)

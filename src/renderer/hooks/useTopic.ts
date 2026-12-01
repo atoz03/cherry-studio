@@ -25,7 +25,8 @@ import {
   useInvalidateCache,
   useMutation,
   useQuery,
-  useWriteCache
+  useWriteCache,
+  useWriteInfiniteCache
 } from '@data/hooks/useDataApi'
 import { loggerService } from '@logger'
 import { useCloseConversationTabs } from '@renderer/hooks/tab'
@@ -35,7 +36,14 @@ import type { MessageExportView } from '@renderer/types/messageExport'
 import type { Topic as RendererTopic } from '@renderer/types/topic'
 import { ErrorCode, isDataApiNotFoundError } from '@shared/data/api/errors'
 import type { OrderRequest } from '@shared/data/api/schemas/_endpointHelpers'
-import type { CreateTopicDto, DeleteTopicsResult, UpdateTopicDto } from '@shared/data/api/schemas/topics'
+import type {
+  CreateTopicDto,
+  DeleteTopicsResult,
+  MergeTopicsDto,
+  MergeTopicsResult,
+  UpdateTopicDto
+} from '@shared/data/api/schemas/topics'
+import type { DataApiDataChangeEffect } from '@shared/data/api/types'
 import { type BranchMessagesResponse, type Message as SharedMessage, toContentRole } from '@shared/data/types/message'
 import type { Topic } from '@shared/data/types/topic'
 import { hasClearContextPart, isBlankUserTurn } from '@shared/data/types/uiParts'
@@ -47,6 +55,23 @@ const logger = loggerService.withContext('useTopic')
 const EMPTY_TOPICS: readonly Topic[] = Object.freeze([])
 const DEFAULT_TOPIC_PAGE_SIZE = 50
 const LOAD_ALL_TOPIC_PAGE_SIZE = 200
+/** The `ids` cap of `GET /topics`; a larger in-place change refetches the list instead. */
+const MAX_PATCHED_TOPIC_IDS = 200
+
+/**
+ * Ids of topics whose `/topics` rows changed in place, or `null` when rows may
+ * have been added, removed or reordered and the whole list must be refetched.
+ */
+function getInPlaceChangedTopicIds(effects: readonly DataApiDataChangeEffect[]): string[] | null {
+  const ids = new Set<string>()
+  for (const effect of effects) {
+    // Pages are ordered by pin and orderKey, so a recency change only rewrites row fields.
+    const inPlace = effect.kind === 'projection' || (effect.kind === 'order' && effect.dimension === 'lastActivityAt')
+    if (!inPlace || !effect.entityIds?.length) return null
+    for (const id of effect.entityIds) ids.add(id)
+  }
+  return ids.size <= MAX_PATCHED_TOPIC_IDS ? [...ids] : null
+}
 
 /**
  * Preserve entity identity across list refreshes when DataApi returns an
@@ -275,9 +300,14 @@ function convertSharedMessage(shared: SharedMessage, assistantId: string): Messa
  * `loadNext()` themselves.
  *
  * `q` triggers server-side LIKE search on `topic.name`.
+ *
+ * A data change that only rewrites loaded rows re-GETs just those topics and
+ * patches them into the loaded pages; a change that may add, remove or reorder
+ * rows refetches the whole list.
  */
 export function useTopics(opts?: { q?: string; loadAll?: boolean; pageSize?: number; enabled?: boolean }) {
-  const query = opts?.q?.trim() ? { q: opts.q.trim() } : undefined
+  const q = opts?.q?.trim() || undefined
+  const query = q ? { q } : undefined
   const loadAll = opts?.loadAll === true
   const pageSize = opts?.pageSize ?? (loadAll ? LOAD_ALL_TOPIC_PAGE_SIZE : DEFAULT_TOPIC_PAGE_SIZE)
   // A load-all source must refresh every loaded page once the chain is complete,
@@ -287,12 +317,21 @@ export function useTopics(opts?: { q?: string; loadAll?: boolean; pageSize?: num
   // once fully loaded, `revalidateAll` still keeps mutations/passive refreshes
   // complete. Progressive pagination retains SWR's first-page revalidation.
   const [revalidateAllPages, setRevalidateAllPages] = useState(false)
+  // Single-flight state for row patches; `generation` advances on every full refetch.
+  const patchRef = useRef({ pendingIds: new Set<string>(), running: false, generation: 0, patched: false })
+  const recoverDiscardedRef = useRef(() => {})
   const { pages, isLoading, isRefreshing, error, hasNext, loadNext, refresh, mutate } = useInfiniteQuery('/topics', {
     query,
     limit: pageSize,
     enabled: opts?.enabled,
-    swrOptions: { revalidateAll: revalidateAllPages, revalidateFirstPage: !loadAll }
+    swrOptions: {
+      revalidateAll: revalidateAllPages,
+      revalidateFirstPage: !loadAll,
+      // A patch write makes SWR drop an overlapping refetch without retrying it.
+      onDiscarded: () => recoverDiscardedRef.current()
+    }
   })
+  const writeTopicPages = useWriteInfiniteCache('/topics', { query, limit: pageSize })
   const flatTopics = useInfiniteFlatItems(pages)
   const topics = useStructurallySharedTopics(flatTopics)
   const isFullyLoaded = !loadAll || (!isLoading && !hasNext)
@@ -311,8 +350,65 @@ export function useTopics(opts?: { q?: string; loadAll?: boolean; pageSize?: num
     }
   }, [loadAll, hasNext, isLoading, isRefreshing, loadNext])
 
-  useDataChange('/topics', () => {
-    if (opts?.enabled !== false) void mutate()
+  const refetchAll = useCallback(() => {
+    const state = patchRef.current
+    state.generation++
+    state.pendingIds.clear()
+    state.patched = false
+    void mutate()
+  }, [mutate])
+
+  const latestRef = useRef({ q, writeTopicPages, refetchAll })
+  useEffect(() => {
+    latestRef.current = { q, writeTopicPages, refetchAll }
+    recoverDiscardedRef.current = () => {
+      if (patchRef.current.patched) refetchAll()
+    }
+  })
+
+  const patchPendingTopics = useCallback(async () => {
+    const state = patchRef.current
+    if (state.running) return
+    state.running = true
+    try {
+      while (state.pendingIds.size > 0) {
+        const ids = [...state.pendingIds]
+        state.pendingIds.clear()
+        const latest = latestRef.current
+        const generation = state.generation
+        const { items } = await dataApiService.get('/topics', {
+          query: { ...(latest.q && { q: latest.q }), ids, limit: ids.length }
+        })
+        if (generation !== state.generation) continue
+        const freshById = new Map(items.map((topic) => [topic.id, topic]))
+        // A row that left the result (deleted, or renamed out of the search) changes membership.
+        if (ids.some((id) => !freshById.has(id))) {
+          latestRef.current.refetchAll()
+          continue
+        }
+        state.patched = true
+        await latest.writeTopicPages((current) =>
+          current?.map((page) => ({ ...page, items: page.items.map((topic) => freshById.get(topic.id) ?? topic) }))
+        )
+      }
+    } catch (patchError) {
+      logger.warn('Failed to patch changed topics, refetching the list', patchError as Error)
+      latestRef.current.refetchAll()
+    } finally {
+      state.running = false
+    }
+  }, [])
+
+  useDataChange('/topics', (effects) => {
+    if (opts?.enabled === false) return
+    const ids = getInPlaceChangedTopicIds(effects)
+    const loadedIds = new Set(flatTopics.map((topic) => topic.id))
+    if (ids?.every((id) => loadedIds.has(id))) {
+      for (const id of ids) patchRef.current.pendingIds.add(id)
+      void patchPendingTopics()
+    } else {
+      refetchAll()
+    }
   })
 
   return {
@@ -477,12 +573,35 @@ export function useTopicMutations() {
     [closeConversationTabs, invalidate]
   )
 
+  const deleteTopicsPermanently = useCallback(
+    async (ids: string[]): Promise<DeleteTopicsResult> => {
+      const result = await ipcApi.request('trash.topic.delete_permanently', { topicIds: ids })
+      await invalidate(['/topics', '/pins'])
+      closeConversationTabs('assistants', result.deletedIds)
+      logger.info('Permanently deleted topics', { count: result.deletedCount })
+      return result
+    },
+    [closeConversationTabs, invalidate]
+  )
+
   const deleteTopicsByAssistantId = useCallback(
     async (assistantId: string): Promise<DeleteTopicsResult> => {
       const result = await ipcApi.request('trash.assistant_topics.archive', { assistantId })
       await invalidate(['/topics', '/pins'])
       closeConversationTabs('assistants', result.deletedIds)
       logger.info('Deleted assistant topics', { assistantId, count: result.deletedCount })
+      return result
+    },
+    [closeConversationTabs, invalidate]
+  )
+
+  /** Fold `sourceIds` into `targetId` in place; the merged-away topics are removed. */
+  const mergeTopics = useCallback(
+    async (dto: MergeTopicsDto): Promise<MergeTopicsResult> => {
+      const result = await ipcApi.request('topic.merge', dto)
+      await invalidate(['/topics', `/topics/${dto.targetId}`])
+      closeConversationTabs('assistants', result.mergedIds)
+      logger.info('Merged topics', { targetId: dto.targetId, count: result.mergedIds.length })
       return result
     },
     [closeConversationTabs, invalidate]
@@ -555,7 +674,9 @@ export function useTopicMutations() {
     deleteTopic,
     restoreTopic,
     deleteTopics,
+    deleteTopicsPermanently,
     deleteTopicsByAssistantId,
+    mergeTopics,
     moveTopic,
     batchUpdateTopics,
     refreshTopics,

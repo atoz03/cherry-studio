@@ -107,7 +107,7 @@ describe('importService.importConversations', () => {
     expect(messageCalls[0].body.messageSnapshot).toBeUndefined()
     expect(messageCalls[1].body.messageSnapshot).toMatchObject({
       id: 'asst_1',
-      model: { id: 'gpt-5', provider: 'openai' }
+      model: { id: 'chatgpt', provider: 'openai' }
     })
 
     // Imported messages are persisted as completed.

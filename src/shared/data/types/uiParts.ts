@@ -99,7 +99,10 @@ export interface KnowledgeScopePartData {
 }
 
 /** Context boundary marker. Hidden from both the transcript and the model. */
-export type ClearPartData = Record<string, never>
+export interface ClearPartData {
+  /** Set on the divider a topic merge places before each merged-in conversation. */
+  mergedFrom?: { topicId: string; name: string; assistantId?: string }
+}
 
 /** The runtime could not resume the prior CLI conversation and continued on a fresh one. */
 export type ConversationResetPartData = Record<string, never>
@@ -366,10 +369,10 @@ const CLEAR_CONTEXT_PART_TYPE = 'data-clear'
 export type ClearContextPart = Extract<CherryMessagePart, { type: typeof CLEAR_CONTEXT_PART_TYPE }>
 
 /** Create the hidden DataUIPart that marks a model-context boundary. */
-export function createClearContextPart(): ClearContextPart {
+export function createClearContextPart(data: ClearPartData = {}): ClearContextPart {
   return {
     type: CLEAR_CONTEXT_PART_TYPE,
-    data: {}
+    data
   }
 }
 

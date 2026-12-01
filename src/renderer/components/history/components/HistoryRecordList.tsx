@@ -70,6 +70,7 @@ function HistoryRecordListRowContent<T>({
       sourceLabel={descriptor.getSourceLabel(item)}
       timeLabel={formatHistoryTime(descriptor.getUpdatedAt(item), t)}
       title={descriptor.getName(item)}
+      titleAddon={descriptor.renderTitleAddon?.(item)}
       unpinLabel={descriptor.strings.unpinLabel}
       onAction={rowActions.onAction}
       onOpen={() => descriptor.onOpen(item)}
@@ -109,6 +110,7 @@ export function HistoryRecordList<T>({
     onRename,
     renderAvatar,
     renderRowMenu,
+    renderTitleAddon,
     rowHeight,
     strings: { deleteLabel, pinLabel, unpinLabel }
   } = descriptor
@@ -130,6 +132,7 @@ export function HistoryRecordList<T>({
       pinLabel,
       renderAvatar,
       renderRowMenu,
+      renderTitleAddon,
       rowHeight,
       unpinLabel
     ]

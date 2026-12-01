@@ -442,6 +442,7 @@ interface HistoryRecordRowProps {
   sourceLabel: string
   timeLabel: string
   title: string
+  titleAddon?: ReactNode
   unpinLabel: string
   onAction: (action: ResolvedAction) => void | Promise<void>
   onOpen?: () => void
@@ -463,6 +464,7 @@ export const HistoryRecordRow = ({
   sourceLabel,
   timeLabel,
   title,
+  titleAddon,
   unpinLabel,
   onAction,
   onOpen,
@@ -493,6 +495,7 @@ export const HistoryRecordRow = ({
         <div className="min-w-0 flex-1" data-testid="history-record-rename-field">
           <RowFlex className="min-w-0 flex-1 items-center gap-1.5">
             <HistoryTitleButton title={title} onOpen={onOpen} />
+            {titleAddon}
           </RowFlex>
         </div>
       </RowFlex>
