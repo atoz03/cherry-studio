@@ -50,9 +50,9 @@ async function extract(entryId: FileEntryId, ext: string): Promise<string | null
     return text.trim()
   }
   if (getFileTypeByExt(ext) === FILE_TYPE.OTHER) {
-    return decodeTextBufferIfText(buffer)?.trim() ?? null
+    return (await decodeTextBufferIfText(buffer))?.trim() ?? null
   }
-  return decodeTextWithAutoEncoding(buffer).trim()
+  return (await decodeTextWithAutoEncoding(buffer)).trim()
 }
 
 /**

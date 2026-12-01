@@ -190,7 +190,7 @@ const OpenAICompatibleExtension = ProviderExtension.create({
     }
     const [{ createOpenAICompatible }, { applyReasoningModelMaxTokensConversion }] = await Promise.all([
       import('@ai-sdk/openai-compatible'),
-      import('@cherrystudio/ai-sdk-provider')
+      import('@cherrystudio/ai-sdk-provider/reasoningModelTransform')
     ])
     const { transformRequestBody } = settings
     return createOpenAICompatible({

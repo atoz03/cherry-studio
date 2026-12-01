@@ -17,8 +17,12 @@ import { snapshotTo } from './restore/snapshot'
 import { seeders } from './seeding/seederRegistry'
 import { SeedRunner } from './seeding/SeedRunner'
 import type { DbOrTx, DbType } from './types'
+import { vacuumIfWorthwhile } from './vacuum'
 
 const logger = loggerService.withContext('DbService')
+
+/** WAL bytes kept on disk after a checkpoint; a large transaction otherwise leaves its WAL size behind. */
+const JOURNAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024
 
 /**
  * Database service managing SQLite connection via Drizzle ORM
@@ -143,14 +147,15 @@ export class DbService extends BaseService {
   }
 
   /**
-   * Configure database PRAGMAs (WAL mode, synchronous, foreign keys, busy timeout).
+   * Configure database PRAGMAs (WAL mode, synchronous, foreign keys, busy timeout, journal size limit).
    *
    * better-sqlite3 keeps a single persistent connection, so each PRAGMA is set once
    * here and holds for the process lifetime — no replay machinery is needed.
    * `journal_mode = WAL` is additionally persisted in the database file;
    * `synchronous = NORMAL` is WAL's safe pairing; `foreign_keys = ON` enables the
    * schema's ON DELETE CASCADE / SET NULL; `busy_timeout` makes a brief external
-   * lock (e.g. a dev tool opening the db) wait rather than fail.
+   * lock (e.g. a dev tool opening the db) wait rather than fail; `journal_size_limit`
+   * truncates the -wal back to a bounded size whenever a checkpoint resets it.
    */
   private configurePragmas(): void {
     if (this.pragmasConfigured) {
@@ -162,9 +167,10 @@ export class DbService extends BaseService {
       this.sqlite.pragma('synchronous = NORMAL')
       this.sqlite.pragma('foreign_keys = ON')
       this.sqlite.pragma('busy_timeout = 5000')
+      this.sqlite.pragma(`journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`)
 
       this.pragmasConfigured = true
-      logger.info('Database PRAGMAs configured (WAL, synchronous, foreign_keys, busy_timeout)')
+      logger.info('Database PRAGMAs configured (WAL, synchronous, foreign_keys, busy_timeout, journal_size_limit)')
     } catch (error) {
       logger.warn('Failed to configure database PRAGMAs', error as Error)
     }
@@ -276,6 +282,19 @@ export class DbService extends BaseService {
       throw new Error('Database is not initialized, please call init() first!')
     }
     checkpointTruncateAssert(this.sqlite)
+  }
+
+  /**
+   * Return the pages bulk deletes freed to the OS: VACUUM when the freelist is at least 20% of the
+   * file and 8 MiB (the knowledge index store's threshold), otherwise do nothing. VACUUM rewrites
+   * the whole file synchronously and cannot run inside a transaction, so call it outside
+   * `withWriteTx`, after the deletes committed. Returns whether a VACUUM ran.
+   */
+  public vacuumIfNeeded(): boolean {
+    if (!this.isReady) {
+      throw new Error('Database is not initialized, please call init() first!')
+    }
+    return vacuumIfWorthwhile(this.sqlite)
   }
 
   /**

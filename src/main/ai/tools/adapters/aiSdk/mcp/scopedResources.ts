@@ -131,13 +131,13 @@ export async function readScopedMcpResource(
             .get('McpRuntimeService')
             .getResource({ serverId: server.id, uri, signal, interactionContext })
         ).contents
-    const full = contents
-      .map(
-        (content: McpResource) =>
-          content.text ?? (content.blob ? decodeTextBufferIfText(Buffer.from(content.blob, 'base64')) : '') ?? ''
+    const texts = await Promise.all(
+      contents.map(
+        async (content: McpResource) =>
+          content.text ?? (content.blob ? await decodeTextBufferIfText(Buffer.from(content.blob, 'base64')) : '') ?? ''
       )
-      .filter(Boolean)
-      .join('\n')
+    )
+    const full = texts.filter(Boolean).join('\n')
     const blobs = await Promise.all(
       contents
         .filter((content: McpResource): content is McpResource & { blob: string } => typeof content.blob === 'string')

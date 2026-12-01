@@ -9,7 +9,6 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 import { net } from 'electron'
 import StreamZip from 'node-stream-zip'
-import { extract as extractTar } from 'tar'
 
 import { application } from '@application'
 import { loggerService } from '@logger'
@@ -224,6 +223,7 @@ async function unpack(archive: string, pkg: OnDemandPackage, outDir: string): Pr
   } else if (pkg.archive === 'tar.gz') {
     // Release tarballs wrap everything in one top-level directory and carry docs we do not ship.
     const wanted = new Set(pkg.binaries)
+    const { extract: extractTar } = await import('tar')
     await extractTar({
       file: archive,
       cwd: outDir,

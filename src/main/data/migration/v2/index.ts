@@ -39,7 +39,7 @@ export {
 } from '@shared/data/migration/v2/types'
 
 // Migrators
-export { getAllMigrators } from './migrators/migratorRegistry'
+export { loadAllMigrators } from './migrators/loadAllMigrators'
 
 // Window management
 export {

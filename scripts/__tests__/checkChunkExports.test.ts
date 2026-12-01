@@ -21,22 +21,18 @@ Object.defineProperty(exports, "default", {
 	}
 });`
 
+/** Feeds each chunk through `renderChunk`, as rolldown does before minifying, then closes the bundle. */
 const run = (bundle: Record<string, string>) => {
   const plugin = chunkExportGuardPlugin()
-  const hook = plugin.generateBundle as (
-    this: { error: (message: string) => never },
-    options: unknown,
-    bundle: unknown
-  ) => void
-  hook.call(
-    {
-      error: (message) => {
-        throw new Error(message)
-      }
-    },
-    {},
-    Object.fromEntries(Object.entries(bundle).map(([fileName, code]) => [fileName, { type: 'chunk', code }]))
-  )
+  const context = {
+    error: (message: string): never => {
+      throw new Error(message)
+    }
+  }
+  ;(plugin.renderStart as () => void).call(context)
+  const renderChunk = plugin.renderChunk as (code: string, chunk: { fileName: string }) => null
+  for (const [fileName, code] of Object.entries(bundle)) renderChunk.call(context, code, { fileName })
+  ;(plugin.generateBundle as () => void).call(context)
 }
 
 describe('chunkExportGuardPlugin', () => {
@@ -49,6 +45,21 @@ describe('chunkExportGuardPlugin', () => {
   it('passes when the target assigns the member onto exports', () => {
     expect(() =>
       run({ 'facade.js': FACADE, 'target.js': 'function createOpenAI() {}\nexports.createOpenAI = createOpenAI;' })
+    ).not.toThrow()
+  })
+
+  it('reads the single quotes and hash placeholders of unminified rolldown output', () => {
+    const facade = `const require_target = require('./target-!~{000}~.js');
+exports.createOpenAI = require_target.createOpenAI;`
+
+    expect(() => run({ 'facade.js': facade, 'target-!~{000}~.js': 'exports.other = other;' })).toThrow(
+      'facade.js reads "createOpenAI" from target-!~{000}~.js, which does not export it'
+    )
+    expect(() =>
+      run({
+        'facade.js': facade,
+        'target-!~{000}~.js': "Object.defineProperty(exports, 'createOpenAI', { get: function() { return null; } });"
+      })
     ).not.toThrow()
   })
 

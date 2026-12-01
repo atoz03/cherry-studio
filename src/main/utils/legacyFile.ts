@@ -24,8 +24,6 @@ import {
 // SoT lives in `@shared/utils/file` (filename topic); callers migrate to the
 // shared path opportunistically.
 export { sanitizeFilename, validateFileName } from '@shared/utils/file'
-import chardet from 'chardet'
-import iconv from 'iconv-lite'
 import { v4 as uuidv4 } from 'uuid'
 
 const logger = loggerService.withContext('Utils:File')
@@ -176,13 +174,19 @@ export function getAllFiles(dirPath: string, arrayOfFiles: FileMetadata[] = []):
   return arrayOfFiles
 }
 
+/** The decoders load on first use; boots that never decode a file skip their encoding tables. */
+function loadTextDecoders() {
+  return Promise.all([import('chardet'), import('iconv-lite')])
+}
+
 /**
  * Decode raw bytes to text, auto-detecting the encoding (chardet) with a UTF-8
  * fallback. Buffer-based sibling of {@link readTextFileWithAutoEncoding} for
  * callers that already hold the bytes (e.g. via `FileManager.read`) and have no
  * filesystem path.
  */
-export function decodeTextWithAutoEncoding(data: Buffer): string {
+export async function decodeTextWithAutoEncoding(data: Buffer): Promise<string> {
+  const [{ default: chardet }, { default: iconv }] = await loadTextDecoders()
   const sample = data.length > MB ? data.subarray(0, MB) : data
   const detected = chardet.detect(sample) || 'UTF-8'
 
@@ -207,6 +211,7 @@ export function decodeTextWithAutoEncoding(data: Buffer): string {
  * @throws 如果路径不存在抛出错误
  */
 export async function readTextFileWithAutoEncoding(filePath: string): Promise<string> {
+  const [{ default: chardet }, { default: iconv }] = await loadTextDecoders()
   const encoding = (await chardet.detectFile(filePath, { sampleSize: MB })) || 'UTF-8'
   logger.debug(`File ${filePath} detected encoding: ${encoding}`)
 

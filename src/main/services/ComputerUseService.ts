@@ -1,15 +1,13 @@
 import { Mutex } from 'async-mutex'
 
 import { application } from '@application'
-import {
-  type Action,
-  type AppInfo,
-  type AppSession,
-  ComputerUse,
-  ComputerUseError,
-  type ComputerUseClient,
-  type ObserveInput,
-  type PermissionStatus
+import type {
+  Action,
+  AppInfo,
+  AppSession,
+  ComputerUseClient,
+  ObserveInput,
+  PermissionStatus
 } from '@cherrystudio/computer-use'
 import { loggerService } from '@logger'
 import { BaseService, Emitter, Injectable, Phase, ServicePhase } from '@main/core/lifecycle'
@@ -159,6 +157,7 @@ export class ComputerUseService extends BaseService {
   }
 
   async resolveApp(context: ComputerUseTask, query: string, signal?: AbortSignal, launch = true): Promise<AppSession> {
+    const { ComputerUseError } = await import('./computerUseSdk')
     const task = this.getTask(context)
     const client = await this.getClient(task)
     this.assertAvailable(task)
@@ -434,17 +433,21 @@ export class ComputerUseService extends BaseService {
   }
 
   private getClient(task: ControlTask): Promise<ComputerUseClient> {
-    task.client ??= ComputerUse.start(
-      { runtimePath: application.getPath('feature.computer_use.runtime') },
-      { signal: this.signal(task) }
-    ).then((client) => {
-      client.onClosed(({ cleanup }) => {
-        task.context.closed = true
-        task.abort.abort()
-        this.releaseTask(task, cleanup === 'complete')
+    task.client ??= import('./computerUseSdk')
+      .then(({ ComputerUse }) =>
+        ComputerUse.start(
+          { runtimePath: application.getPath('feature.computer_use.runtime') },
+          { signal: this.signal(task) }
+        )
+      )
+      .then((client) => {
+        client.onClosed(({ cleanup }) => {
+          task.context.closed = true
+          task.abort.abort()
+          this.releaseTask(task, cleanup === 'complete')
+        })
+        return client
       })
-      return client
-    })
     return task.client
   }
 
@@ -496,6 +499,7 @@ export class ComputerUseService extends BaseService {
   ): Promise<PermissionStatus> {
     return this.permissionMutex.runExclusive(async () => {
       this.shutdown.signal.throwIfAborted()
+      const { ComputerUse } = await import('./computerUseSdk')
       // Requests retain the helper until onboarding closes; later queries use fresh permission preflight.
       const client = await ComputerUse.start(
         { runtimePath: application.getPath('feature.computer_use.runtime') },

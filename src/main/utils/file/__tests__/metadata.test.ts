@@ -127,24 +127,24 @@ describe('decodeTextBufferIfText', () => {
     ['GBK', '这是一个没有扩展名的中文文本文件，用于验证自动编码检测。', 'gbk'],
     ['Big5', '這是一個沒有副檔名的繁體中文文字檔案，用於驗證自動編碼偵測。', 'big5'],
     ['Shift-JIS', 'これは拡張子のない日本語テキストファイルです。文字コードを確認します。', 'shift_jis']
-  ])('recognizes and decodes %s text', (_, text, encoding) => {
-    expect(decodeTextBufferIfText(iconv.encode(text, encoding))).toBe(text)
+  ])('recognizes and decodes %s text', async (_, text, encoding) => {
+    expect(await decodeTextBufferIfText(iconv.encode(text, encoding))).toBe(text)
   })
 
   it.each([
     ['PDF', Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj')],
     ['ZIP', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0xff, 0x00, 0x80, 0x01])],
     ['binary data', Buffer.from([0x00, 0xff, 0x80, 0x01, 0x02, 0x03, 0xfe, 0x7f])]
-  ])('rejects %s bytes', (_, buffer) => {
-    expect(decodeTextBufferIfText(buffer)).toBeNull()
+  ])('rejects %s bytes', async (_, buffer) => {
+    expect(await decodeTextBufferIfText(buffer)).toBeNull()
   })
 
   it.each([
     ['GBK', '中文文本文件', 'gbk'],
     ['Big5', '中文', 'big5'],
     ['Shift-JIS', '日本語', 'shift_jis']
-  ])('rejects ambiguous short %s bytes instead of returning mojibake', (_, text, encoding) => {
-    expect(decodeTextBufferIfText(iconv.encode(text, encoding))).toBeNull()
+  ])('rejects ambiguous short %s bytes instead of returning mojibake', async (_, text, encoding) => {
+    expect(await decodeTextBufferIfText(iconv.encode(text, encoding))).toBeNull()
   })
 })
 

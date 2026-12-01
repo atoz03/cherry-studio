@@ -247,7 +247,7 @@
     },
     {
       "path": "docs/references/data/database-construction.md",
-      "sources": ["migrations/sqlite-drizzle","src/main/data/db/DbService.ts","src/main/data/db/applyMigrations.ts","src/main/data/db/customSqls.ts"]
+      "sources": ["migrations/sqlite-drizzle","src/main/data/db/DbService.ts","src/main/data/db/applyMigrations.ts","src/main/data/db/customSqls.ts","src/main/data/db/vacuum.ts"]
     },
     {
       "path": "docs/references/data/database-patterns.md",

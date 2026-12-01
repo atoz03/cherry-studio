@@ -88,6 +88,9 @@ export class MockMainDbService {
 
   public checkpointTruncate = vi.fn()
 
+  /** Maintenance VACUUM — a spy reporting that no VACUUM ran. */
+  public vacuumIfNeeded = vi.fn(() => false)
+
   public get isReady() {
     return this._isReady
   }
@@ -116,6 +119,7 @@ export const MockMainDbServiceUtils = {
     mockInstance.withWriteTx.mockClear()
     mockInstance.createSnapshot.mockClear()
     mockInstance.checkpointTruncate.mockClear()
+    mockInstance.vacuumIfNeeded.mockClear()
 
     // Reset default db mocks
     Object.values(defaultMockDb).forEach((method) => {
@@ -155,6 +159,7 @@ export const MockMainDbServiceUtils = {
     getDb: mockInstance.getDb.mock.calls.length,
     withWriteTx: mockInstance.withWriteTx.mock.calls.length,
     createSnapshot: mockInstance.createSnapshot.mock.calls.length,
-    checkpointTruncate: mockInstance.checkpointTruncate.mock.calls.length
+    checkpointTruncate: mockInstance.checkpointTruncate.mock.calls.length,
+    vacuumIfNeeded: mockInstance.vacuumIfNeeded.mock.calls.length
   })
 }

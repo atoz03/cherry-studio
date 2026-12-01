@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import type { SpeechModelV3, TranscriptionModelV3 } from '@ai-sdk/provider'
 
 import type { SpeechOptions, TranscriptionOptions } from '@cherrystudio/ai-core'
-import { SystemSpeechError } from '@cherrystudio/system-speech/contracts'
 import { loggerService } from '@logger'
 import { UtilityProcessError } from '@main/core/utilityProcess/UtilityProcessError'
 import { LOCAL_VOICE_MODELS, VoiceModelSupport, VoiceResourceOperation } from '@shared/ai/localVoice'
@@ -22,7 +21,14 @@ import type { LocalVoiceStatus } from '../voiceModelTypes'
 import { getVoiceEnvironment, type VoiceEnvironment } from '../voicePlatform'
 import { VoiceRuntimeError } from '../VoiceRuntimeError'
 import { inspectCanonicalWav } from './inspectCanonicalWav'
-import { checkAbort, decodeVoiceRecording, nativeClient, normalizeFailure, withScratch } from './nativeSupport'
+import {
+  checkAbort,
+  decodeVoiceRecording,
+  isSystemSpeechError,
+  nativeClient,
+  normalizeFailure,
+  withScratch
+} from './nativeSupport'
 
 const logger = loggerService.withContext('AppleVoiceAdapter')
 
@@ -37,7 +43,7 @@ function supportsAppleAssetInstall(): boolean {
 function normalizeAppleFailure(error: unknown, signal?: AbortSignal): VoiceRuntimeError {
   const normalized = normalizeFailure(error, signal)
   if (signal?.aborted || error instanceof VoiceRuntimeError) return normalized
-  if (error instanceof SystemSpeechError) {
+  if (isSystemSpeechError(error)) {
     if (error.code !== 'cancelled') logger.warn('Apple voice operation failed', { stage: 'native', code: error.code })
   } else if (error instanceof UtilityProcessError && normalized.reason === 'invalid_audio') {
     logger.warn('Apple voice operation failed', { stage: 'decode', code: error.remote?.code })

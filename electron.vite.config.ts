@@ -53,6 +53,12 @@ const visualizerPlugin = (type: 'renderer' | 'main') => {
 const isDev = process.env.NODE_ENV === 'development'
 const isProd = process.env.NODE_ENV === 'production'
 
+// Production bundles are minified, but function and class names survive: services, loggers and
+// error handling read `.name` at runtime.
+const minify = isProd
+  ? { compress: { keepNames: { function: true, class: true } }, mangle: { keepNames: true } }
+  : 'dce-only'
+
 export function resolveRendererEdition(value: string | undefined): AppEdition {
   const edition = value?.trim().toLowerCase() || 'global'
   if (APP_EDITIONS.includes(edition as AppEdition)) return edition as AppEdition
@@ -181,7 +187,8 @@ export default defineConfig({
             if (id.includes('/node_modules/@ai-sdk/openai/')) return 'ai-sdk-openai'
             return undefined
           },
-          comments: isProd ? { legal: false } : undefined
+          comments: isProd ? { legal: false } : undefined,
+          minify
         },
         onwarn(warning, warn) {
           if (warning.code === 'COMMONJS_VARIABLE_IN_ESM') return
@@ -216,7 +223,8 @@ export default defineConfig({
         external: ['electron'],
         output: {
           entryFileNames: '[name].js',
-          format: 'cjs'
+          format: 'cjs',
+          minify
         }
       }
     }
@@ -290,7 +298,8 @@ export default defineConfig({
       }
     },
     worker: {
-      format: 'es'
+      format: 'es',
+      rolldownOptions: { output: { minify } }
     },
     build: {
       sourcemap: isDev,
@@ -312,6 +321,7 @@ export default defineConfig({
         },
         output: {
           comments: isProd ? { legal: false } : undefined,
+          minify,
           advancedChunks: {
             // Without this, groups recursively capture dependencies — React
             // itself ends up inside an icon bucket and every window preloads it.

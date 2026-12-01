@@ -11,12 +11,15 @@ export default defineConfig({
     setupFiles: [path.resolve(__dirname, './test_utils/setup.ts')]
   },
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-      '@test-utils': path.resolve(__dirname, './test_utils'),
-      // Mock external packages that may not be available in test environment
-      '@cherrystudio/ai-sdk-provider': path.resolve(__dirname, './test_utils/mocks/ai-sdk-provider.ts')
-    }
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, './src') },
+      { find: '@test-utils', replacement: path.resolve(__dirname, './test_utils') },
+      // Mock external packages that may not be available in test environment; subpaths share the mock.
+      {
+        find: /^@cherrystudio\/ai-sdk-provider(\/.*)?$/,
+        replacement: path.resolve(__dirname, './test_utils/mocks/ai-sdk-provider.ts')
+      }
+    ]
   },
   oxc: {
     target: 'node18'

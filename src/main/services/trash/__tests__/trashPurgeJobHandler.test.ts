@@ -567,6 +567,25 @@ describe('trashPurgeJobHandler', () => {
     expect(ctx.reportProgress).toHaveBeenLastCalledWith(100)
   })
 
+  it('vacuums only after the purge committed, and a failed vacuum never fails the purge', async () => {
+    await seedWorld()
+    const { application } = await import('@application')
+    const vacuumIfNeeded = vi.mocked(application.get('DbService').vacuumIfNeeded)
+    let topicIdsAtVacuum: string[] = []
+    vacuumIfNeeded.mockImplementationOnce(() => {
+      topicIdsAtVacuum = allIds(dbh.db.select({ id: topicTable.id }).from(topicTable).all())
+      throw new Error('database or disk is full')
+    })
+
+    const ctx = makeCtx({})
+    const result = await trashPurgeJobHandler.execute(ctx)
+
+    expect(vacuumIfNeeded).toHaveBeenCalledTimes(1)
+    expect(topicIdsAtVacuum).not.toContain('topic-expired')
+    expect(result).toMatchObject({ skipped: false, purged: expect.objectContaining({ topic: 1 }) })
+    expect(ctx.reportProgress).toHaveBeenLastCalledWith(100)
+  })
+
   it('keeps every row when retention is 0, but still reclaims disk residue', async () => {
     MockMainPreferenceServiceUtils.setPreferenceValue('data.trash.retention_days', 0)
     await dbh.db.insert(topicTable).values({ id: 'topic-expired', name: 'expired', orderKey: 'a0', deletedAt: OLD })

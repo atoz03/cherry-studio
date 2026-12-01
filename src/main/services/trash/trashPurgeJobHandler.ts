@@ -196,6 +196,14 @@ export const trashPurgeJobHandler: JobHandlerFor<'trash.purge'> = {
       reclaimed = false
       logger.warn('Agent orphan sweep failed — residue retried next purge run', { error })
     }
+
+    // VACUUM cannot run inside a transaction, so the freed pages go back to the OS only now.
+    ctx.signal.throwIfAborted()
+    try {
+      if (application.get('DbService').vacuumIfNeeded()) logger.info('Vacuumed the database after the purge')
+    } catch (error) {
+      logger.warn('Database vacuum failed — retried after the next purge run', { error })
+    }
     ctx.reportProgress(100)
 
     logger.info('Trash purge complete', {

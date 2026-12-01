@@ -4,19 +4,10 @@ import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 import { getLoadablePath } from 'sqlite-vec'
 
+import { isVacuumWorthwhile } from '@data/db/vacuum'
 import { toAsarUnpackedPath } from '@main/utils/asar'
 
 import type { SqliteDriver, SqliteReclaimOutcome, SqliteTransaction, SqlQueryResult, SqlValue } from './types'
-
-/**
- * VACUUM in {@link BetterSqlite3Driver.reclaim} only when the freelist is BOTH a large
- * fraction of the file AND past an absolute floor. The fraction skips rewriting a
- * huge index to reclaim a relatively tiny delete (whose freed pages a later index
- * would reuse anyway); the floor skips the whole-file-rewrite block when there is
- * little to actually return. Below either bound, reclaim just truncates the WAL.
- */
-const VACUUM_MIN_FREELIST_RATIO = 0.2
-const VACUUM_MIN_FREED_BYTES = 8 * 1024 * 1024
 
 /** A value better-sqlite3 will accept as a bound statement parameter. */
 type Bindable = string | number | bigint | Buffer | null
@@ -101,8 +92,8 @@ export class BetterSqlite3Driver implements SqliteDriver {
     const pageSize = this.readPragmaInt('page_size')
     const pageCount = this.readPragmaInt('page_count')
     const freelist = this.readPragmaInt('freelist_count')
-    const ratio = pageCount > 0 ? freelist / pageCount : 0
-    if (ratio < VACUUM_MIN_FREELIST_RATIO || freelist * pageSize < VACUUM_MIN_FREED_BYTES) {
+    // Below the shared threshold, reclaim just truncates the WAL.
+    if (!isVacuumWorthwhile(pageSize, pageCount, freelist)) {
       return { vacuumed: false, reclaimedBytes: 0 }
     }
 

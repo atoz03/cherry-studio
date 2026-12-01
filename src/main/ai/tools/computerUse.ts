@@ -2,7 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server'
 import * as z from 'zod'
 
 import { application } from '@application'
-import { type Action, ComputerUseError, type Snapshot } from '@cherrystudio/computer-use'
+import type { Action, Snapshot } from '@cherrystudio/computer-use'
 import { ComputerUseControlError, type ComputerUseTask } from '@main/services/ComputerUseService'
 
 const id = z.string().min(1)
@@ -178,6 +178,7 @@ export async function callComputerUseTool(
     }
     return { content: [{ type: 'text', text: JSON.stringify(output) }] }
   } catch (error) {
+    const { ComputerUseError } = await import('@main/services/computerUseSdk')
     if (!(error instanceof ComputerUseError) && !(error instanceof ComputerUseControlError)) throw error
     return {
       isError: true,

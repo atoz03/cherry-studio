@@ -34,6 +34,18 @@
       "import": "./dist/index.mjs",
       "require": "./dist/index.cjs",
       "default": "./dist/index.mjs"
+    },
+    "./openai-compatible-reranking-model": {
+      "types": "./dist/openai-compatible-reranking-model.d.mts",
+      "import": "./dist/openai-compatible-reranking-model.mjs",
+      "require": "./dist/openai-compatible-reranking-model.cjs",
+      "default": "./dist/openai-compatible-reranking-model.mjs"
+    },
+    "./reasoningModelTransform": {
+      "types": "./dist/reasoningModelTransform.d.mts",
+      "import": "./dist/reasoningModelTransform.mjs",
+      "require": "./dist/reasoningModelTransform.cjs",
+      "default": "./dist/reasoningModelTransform.mjs"
     }
   },
   "scripts": {

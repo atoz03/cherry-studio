@@ -16,7 +16,7 @@ import browserDocumentation from '../../../../resources/skills/cherry-browser/re
 import computerDocumentation from '../../../../resources/skills/cherry-computer/references/api.md?raw'
 import { AutomationOutput } from './AutomationOutput'
 import { automationBootstrap } from './bootstrap'
-import { ComputerAutomationSession } from './ComputerAutomationSession'
+import type { ComputerAutomationSession } from './ComputerAutomationSession'
 import type {
   AutomationAccess,
   AutomationContext,
@@ -312,7 +312,12 @@ export class AutomationReplService extends BaseService {
                 computer ??= application
                   .get('ComputerUseService')
                   .createTask(`${owner.kind}:${owner.sessionId}:${owner.ownerId}`, owner.label, signal)
-                computerSession ??= new ComputerAutomationSession(application.get('ComputerUseService'), computer)
+                // The session pulls in the computer-use SDK, so it loads with the first computer call.
+                const session = await import('./ComputerAutomationSession')
+                computerSession ??= new session.ComputerAutomationSession(
+                  application.get('ComputerUseService'),
+                  computer
+                )
                 result = await computerSession.execute(name, args, target, childSignal)
               }
               if (mutating) record({ domain, operation, target: boundTarget, status: 'completed' })

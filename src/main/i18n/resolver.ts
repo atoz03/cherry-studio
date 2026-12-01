@@ -4,42 +4,29 @@ import { application } from '@application'
 import type { LanguageVarious } from '@shared/data/preference/preferenceTypes'
 import { defaultLanguage } from '@shared/utils/languages'
 
-import deDE from './locales/de-de.json'
-import elGR from './locales/el-gr.json'
-import EnUs from './locales/en-us.json'
-import esES from './locales/es-es.json'
-import frFR from './locales/fr-fr.json'
-import JaJP from './locales/ja-jp.json'
-import ptPT from './locales/pt-pt.json'
-import roRO from './locales/ro-ro.json'
-import RuRu from './locales/ru-ru.json'
-import ThTH from './locales/th-th.json'
-import trTR from './locales/tr-tr.json'
-import viVN from './locales/vi-vn.json'
-import ZhCn from './locales/zh-cn.json'
-import ZhTw from './locales/zh-tw.json'
+type Catalog = Record<string, string>
 
-const locales = Object.fromEntries(
-  [
-    ['en-US', EnUs],
-    ['zh-CN', ZhCn],
-    ['zh-TW', ZhTw],
-    ['ja-JP', JaJP],
-    ['ru-RU', RuRu],
-    ['de-DE', deDE],
-    ['el-GR', elGR],
-    ['es-ES', esES],
-    ['fr-FR', frFR],
-    ['pt-PT', ptPT],
-    ['ro-RO', roRO],
-    ['th-TH', ThTH],
-    ['vi-VN', viVN],
-    ['tr-TR', trTR]
-  ].map(([locale, translation]) => [locale, { translation }])
-)
+// `require` rather than `import`: the bundler wraps each catalog in a lazy factory, so only the
+// languages `t()` actually resolves are materialized instead of all fourteen at boot.
+const catalogs: Record<string, () => Catalog> = {
+  'en-US': () => require('./locales/en-us.json'),
+  'zh-CN': () => require('./locales/zh-cn.json'),
+  'zh-TW': () => require('./locales/zh-tw.json'),
+  'ja-JP': () => require('./locales/ja-jp.json'),
+  'ru-RU': () => require('./locales/ru-ru.json'),
+  'de-DE': () => require('./locales/de-de.json'),
+  'el-GR': () => require('./locales/el-gr.json'),
+  'es-ES': () => require('./locales/es-es.json'),
+  'fr-FR': () => require('./locales/fr-fr.json'),
+  'pt-PT': () => require('./locales/pt-pt.json'),
+  'ro-RO': () => require('./locales/ro-ro.json'),
+  'th-TH': () => require('./locales/th-th.json'),
+  'vi-VN': () => require('./locales/vi-vn.json'),
+  'tr-TR': () => require('./locales/tr-tr.json')
+}
 
 /** Every language main carries a catalog for — the source of truth other modules should key off of. */
-export const SUPPORTED_LANGUAGES = Object.keys(locales) as LanguageVarious[]
+export const SUPPORTED_LANGUAGES = Object.keys(catalogs) as LanguageVarious[]
 
 export const resolveSystemLanguage = (locale: string): LanguageVarious => {
   const normalizedLocale = locale.toLowerCase()
@@ -90,8 +77,7 @@ export const t = (key: string, params?: Record<string, string | number>, languag
     return typeof result === 'string' && !result.startsWith('[to be translated]') ? result : undefined
   }
 
-  const value =
-    resolve(locales[language ?? getAppLanguage()].translation) ?? resolve(locales[defaultLanguage].translation)
+  const value = resolve(catalogs[language ?? getAppLanguage()]()) ?? resolve(catalogs[defaultLanguage]())
   if (value === undefined) {
     return key
   }

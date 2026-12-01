@@ -88,6 +88,10 @@ files:
   - "!node_modules/tesseract.js-core/{tesseract-core-simd-lstm.js,tesseract-core-simd-lstm.wasm,tesseract-core-simd-lstm.wasm.js}" # we don't need source files
   - "!node_modules/onnxruntime-web/**" # transformers.js's browser/WASM backend; local inference always runs onnxruntime-node instead
   - "!node_modules/@huggingface/transformers/node_modules/onnxruntime-web/**" # same package, nested copy
+  # Node loads one CommonJS build of each package below; the other builds never load in the app.
+  - "!node_modules/@larksuiteoapi/node-sdk/es/**" # main requires lib/index.js
+  - "!node_modules/mediabunny/dist/{modules/**,bundles/mediabunny.{cjs,mjs},bundles/mediabunny.min.*}" # voice-audio requires dist/bundles/mediabunny.node.cjs
+  - "!node_modules/@huggingface/transformers/{src/**,dist/transformers.{js,min.js,web.js,web.min.js,node.mjs,node.min.cjs,node.min.mjs},dist/*.jsep.mjs}" # inference requires dist/transformers.node.cjs
   - "!node_modules/onnxruntime-node/bin/**" # native binary is downloaded on first use (Toolchain/onnxruntime), never bundled — see OnnxRuntimeBinaryService
   - "!node_modules/sherpa-onnx-{darwin,linux,win}-*/**" # binaries are downloaded on first use; only the JS wrapper ships
   - "!node_modules/@cherrystudio/system-speech/{native,windows,src,tests,scripts}/**"

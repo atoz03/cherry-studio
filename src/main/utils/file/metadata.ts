@@ -12,8 +12,7 @@
 import { open } from 'node:fs/promises'
 import path from 'node:path'
 
-import chardet from 'chardet'
-import iconv from 'iconv-lite'
+import type * as IconvLite from 'iconv-lite'
 import { isBinaryFileSync } from 'isbinaryfile'
 import mime from 'mime'
 
@@ -43,7 +42,7 @@ function hasSuspiciousDecodedCharacters(text: string): boolean {
   return controlCharacters / Math.max(characters, 1) > 0.01
 }
 
-function decodeWithoutSuspiciousCharacters(data: Buffer, encoding: string): string | null {
+function decodeWithoutSuspiciousCharacters(iconv: typeof IconvLite, data: Buffer, encoding: string): string | null {
   try {
     const text = iconv.decode(data, encoding)
     return hasSuspiciousDecodedCharacters(text) ? null : text
@@ -57,15 +56,18 @@ function decodeWithoutSuspiciousCharacters(data: Buffer, encoding: string): stri
  * encodings that UTF-8-oriented binary sniffers reject. Returns `null` when
  * the bytes are binary or their encoding is too ambiguous to decode safely.
  */
-export function decodeTextBufferIfText(data: Buffer): string | null {
+export async function decodeTextBufferIfText(data: Buffer): Promise<string | null> {
+  // The decoders load on first use; boots that never sniff a file skip their encoding tables.
+  const { default: iconv } = await import('iconv-lite')
   const sample = data.length > MB ? data.subarray(0, MB) : data
   const isBinary = isBinaryFileSync(sample, sample.byteLength)
 
   if (!isBinary) {
-    const utf8Text = decodeWithoutSuspiciousCharacters(data, 'UTF-8')
+    const utf8Text = decodeWithoutSuspiciousCharacters(iconv, data, 'UTF-8')
     if (utf8Text !== null) return utf8Text
   }
 
+  const { default: chardet } = await import('chardet')
   const match = chardet.analyse(sample)[0]
   if (
     !match ||
@@ -75,7 +77,7 @@ export function decodeTextBufferIfText(data: Buffer): string | null {
     return null
   }
 
-  return decodeWithoutSuspiciousCharacters(data, match.name)
+  return decodeWithoutSuspiciousCharacters(iconv, data, match.name)
 }
 
 /**
@@ -101,7 +103,7 @@ export async function isTextByContent(target: AbsoluteFilePath): Promise<boolean
       const firstEnd = Math.min(bytesRead, length)
       const lastEnd = Math.min(bytesRead, length + maxCharacterBytes)
       for (let end = firstEnd; end <= lastEnd; end++) {
-        if (decodeTextBufferIfText(buffer.subarray(0, end)) !== null) return true
+        if ((await decodeTextBufferIfText(buffer.subarray(0, end))) !== null) return true
       }
       return false
     } finally {

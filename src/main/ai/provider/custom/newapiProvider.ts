@@ -24,7 +24,8 @@ import type { EmbeddingModelV3, ImageModelV3, LanguageModelV3, ProviderV3, Reran
 import type { FetchFunction } from '@ai-sdk/provider-utils'
 import { loadApiKey, withoutTrailingSlash } from '@ai-sdk/provider-utils'
 
-import { applyReasoningModelMaxTokensConversion, OpenAICompatibleRerankingModel } from '@cherrystudio/ai-sdk-provider'
+import { OpenAICompatibleRerankingModel } from '@cherrystudio/ai-sdk-provider/openai-compatible-reranking-model'
+import { applyReasoningModelMaxTokensConversion } from '@cherrystudio/ai-sdk-provider/reasoningModelTransform'
 
 export const NEWAPI_PROVIDER_NAME = 'newapi' as const
 

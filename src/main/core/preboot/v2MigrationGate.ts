@@ -17,10 +17,10 @@ import { application } from '@application'
 import {
   describeErrorChain,
   evaluateCandidateVersion,
-  getAllMigrators,
   getBlockMessage,
   isMigrationStorageError,
   isSchemaOutOfSyncError,
+  loadAllMigrators,
   type MigrationPaths,
   migrationEngine,
   migrationWindowManager,
@@ -76,9 +76,9 @@ async function checkMigrationStatus(paths: MigrationPaths, legacyDataConfirmed: 
     try {
       logger.info('Checking if data migration v2 is needed')
       migrationEngine.initialize(paths, legacyDataConfirmed)
-      migrationEngine.registerMigrators(getAllMigrators())
       const needsMigration = await migrationEngine.needsMigration()
       logger.info('Migration status check result', { needsMigration })
+      if (needsMigration) migrationEngine.registerMigrators(await loadAllMigrators())
       return needsMigration
     } catch (error) {
       if (isDev || !isMigrationStorageError(error)) throw error

@@ -3,8 +3,8 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { application } from '@application'
-import { SystemSpeechError } from '@cherrystudio/system-speech/contracts'
-import { SystemSpeechNativeClient } from '@cherrystudio/system-speech/native'
+import type * as SystemSpeechContracts from '@cherrystudio/system-speech/contracts'
+import type { SystemSpeechNativeClient } from '@cherrystudio/system-speech/native'
 import { loggerService } from '@logger'
 import { UtilityProcessError } from '@main/core/utilityProcess/UtilityProcessError'
 
@@ -17,8 +17,26 @@ export function checkAbort(signal?: AbortSignal): void {
   if (signal?.aborted) throw new VoiceRuntimeError('aborted')
 }
 
-export function nativeClient(timeoutMs?: number): SystemSpeechNativeClient {
-  return new SystemSpeechNativeClient({ helperPath: application.getPath('feature.voice.helper_file'), timeoutMs })
+/** Set by the first native request, so boot never loads the SDK or the zod build it pulls in. */
+let contracts: typeof SystemSpeechContracts | undefined
+
+/** An SDK error only exists once a request loaded the SDK, so this check loads nothing. */
+export function isSystemSpeechError(error: unknown): error is SystemSpeechContracts.SystemSpeechError {
+  return contracts !== undefined && error instanceof contracts.SystemSpeechError
+}
+
+export function nativeClient(timeoutMs?: number): Pick<SystemSpeechNativeClient, 'request'> {
+  return {
+    request: async (request, options) => {
+      const [native, loaded] = await Promise.all([
+        import('@cherrystudio/system-speech/native'),
+        import('@cherrystudio/system-speech/contracts')
+      ])
+      contracts = loaded
+      const helperPath = application.getPath('feature.voice.helper_file')
+      return new native.SystemSpeechNativeClient({ helperPath, timeoutMs }).request(request, options)
+    }
+  }
 }
 
 export async function decodeVoiceRecording(audio: Uint8Array, callerSignal?: AbortSignal) {
@@ -43,7 +61,7 @@ export function normalizeFailure(error: unknown, signal?: AbortSignal): VoiceRun
     ['VOICE_AUDIO_INVALID', 'VOICE_AUDIO_UNSUPPORTED', 'VOICE_AUDIO_LIMIT'].includes(error.remote?.code ?? '')
   )
     return new VoiceRuntimeError('invalid_audio')
-  if (error instanceof SystemSpeechError) {
+  if (isSystemSpeechError(error)) {
     switch (error.code) {
       case 'cancelled':
         return new VoiceRuntimeError('aborted')

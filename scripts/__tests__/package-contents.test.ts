@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
@@ -166,6 +166,25 @@ describe('packaged dependency contents', () => {
       'node_modules/canvas/index.js',
       'node_modules/@mapbox/node-pre-gyp/lib/node-pre-gyp.js',
       'node_modules/nan/include_dirs.js'
+    ]) {
+      expect(includesFile(file), file).toBe(false)
+    }
+  })
+
+  it('keeps the CommonJS entry Node resolves for Lark, mediabunny and transformers, and drops their other builds', () => {
+    for (const name of ['@larksuiteoapi/node-sdk', 'mediabunny', '@huggingface/transformers']) {
+      const packageRoot = realpathSync(path.join(projectRoot, 'node_modules', name))
+      const entry = path.relative(packageRoot, realpathSync(require.resolve(name)))
+      expect(includesFile(`node_modules/${name}/${entry}`), `${name}/${entry}`).toBe(true)
+    }
+    for (const file of [
+      'node_modules/@larksuiteoapi/node-sdk/es/index.js',
+      'node_modules/mediabunny/dist/bundles/mediabunny.cjs',
+      'node_modules/mediabunny/dist/bundles/mediabunny.min.mjs',
+      'node_modules/mediabunny/dist/modules/src/index.js',
+      'node_modules/@huggingface/transformers/dist/transformers.node.mjs',
+      'node_modules/@huggingface/transformers/dist/transformers.web.js',
+      'node_modules/@huggingface/transformers/src/configs.js'
     ]) {
       expect(includesFile(file), file).toBe(false)
     }

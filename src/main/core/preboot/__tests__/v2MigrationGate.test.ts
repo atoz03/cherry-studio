@@ -32,7 +32,7 @@ const initializeMock = vi.fn()
 const registerMigratorsMock = vi.fn()
 const needsMigrationMock = vi.fn()
 const closeMock = vi.fn()
-const getAllMigratorsMock = vi.fn((): unknown[] => [])
+const loadAllMigratorsMock = vi.fn(async (): Promise<unknown[]> => [])
 const migrationWindowCreateMock = vi.fn()
 const migrationWindowWaitForReadyMock = vi.fn()
 const registerMigrationIpcHandlersMock = vi.fn()
@@ -90,7 +90,7 @@ function stubMigrationV2() {
         close: closeMock,
         paths: { versionLogFile: '/fake/version.log', userData: '/fake/userData' }
       },
-      getAllMigrators: getAllMigratorsMock,
+      loadAllMigrators: loadAllMigratorsMock,
       migrationWindowManager: {
         create: migrationWindowCreateMock,
         waitForReady: migrationWindowWaitForReadyMock
@@ -165,7 +165,7 @@ beforeEach(() => {
   registerMigratorsMock.mockReset()
   needsMigrationMock.mockReset()
   closeMock.mockReset()
-  getAllMigratorsMock.mockClear()
+  loadAllMigratorsMock.mockReset().mockResolvedValue([])
   migrationWindowCreateMock.mockReset()
   migrationWindowWaitForReadyMock.mockReset().mockResolvedValue(undefined)
   registerMigrationIpcHandlersMock.mockReset()
@@ -208,9 +208,7 @@ describe('runV2MigrationGate', () => {
       expect(appQuitMock).not.toHaveBeenCalled()
     })
 
-    it('registers the full migrator list against the engine', async () => {
-      const migrators = [{ id: 'stub' }]
-      getAllMigratorsMock.mockReturnValue(migrators)
+    it('leaves the migrators unloaded when no migration is needed', async () => {
       needsMigrationMock.mockResolvedValue(false)
       stubMigrationV2()
       stubElectron()
@@ -222,8 +220,8 @@ describe('runV2MigrationGate', () => {
       expect(initializeMock).toHaveBeenCalledTimes(1)
       // Now threads the gate-resolved legacyDataConfirmed flag into the engine.
       expect(initializeMock).toHaveBeenCalledWith(defaultMigrationPaths, false)
-      expect(registerMigratorsMock).toHaveBeenCalledTimes(1)
-      expect(registerMigratorsMock).toHaveBeenCalledWith(migrators)
+      expect(loadAllMigratorsMock).not.toHaveBeenCalled()
+      expect(registerMigratorsMock).not.toHaveBeenCalled()
     })
   })
 
@@ -314,6 +312,8 @@ describe('runV2MigrationGate', () => {
 
   describe('handled path — migration runs', () => {
     it("returns 'handled' and leaves IPC handlers registered when the migration window starts", async () => {
+      const migrators = [{ id: 'stub' }]
+      loadAllMigratorsMock.mockResolvedValue(migrators)
       needsMigrationMock.mockResolvedValue(true)
       evaluateCandidateVersionMock.mockReturnValue({
         check: { outcome: 'pass' },
@@ -331,6 +331,11 @@ describe('runV2MigrationGate', () => {
       const result = await runV2MigrationGate()
 
       expect(result).toBe('handled')
+      expect(registerMigratorsMock).toHaveBeenCalledWith(migrators)
+      // The migration window drives the run through these handlers, so the migrators must already be registered.
+      expect(registerMigratorsMock.mock.invocationCallOrder[0]).toBeLessThan(
+        registerMigrationIpcHandlersMock.mock.invocationCallOrder[0]
+      )
       expect(registerMigrationIpcHandlersMock).toHaveBeenCalledTimes(1)
       expect(registerMigrationIpcHandlersMock).toHaveBeenCalledWith(defaultMigrationPaths)
       expect(migrationWindowCreateMock).toHaveBeenCalledTimes(1)
@@ -364,7 +369,7 @@ describe('runV2MigrationGate', () => {
 
       expect(result).toBe('skipped')
       expect(initializeMock).toHaveBeenCalledTimes(2)
-      expect(registerMigratorsMock).toHaveBeenCalledTimes(1)
+      expect(needsMigrationMock).toHaveBeenCalledTimes(1)
       expect(closeMock).toHaveBeenCalledTimes(2)
       expect(showMessageBoxMock).toHaveBeenCalledTimes(1)
       expect(showMessageBoxMock.mock.calls[0][0]).toMatchObject({
