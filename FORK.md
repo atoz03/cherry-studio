@@ -62,5 +62,5 @@ v1 二开版的快捷键、坚果云、翻译和 OpenClaw 设置，思考程度�
 
 ## 已知限制
 
-- macOS 安装包未签名，无法自动安装更新，需要手动下载新版本；Windows 首次安装会出现 SmartScreen 提示。
+- 未配置 Apple 证书时，macOS 安装包只做临时（ad-hoc）签名、未经公证：每次下载后需执行一次 `xattr -cr "/Applications/Cherry Studio.app"`，或在“系统设置 › 隐私与安全性”中点“仍要打开”；也无法自动安装更新，需要手动下载新版本。Windows 首次安装会出现 SmartScreen 提示。
 - 只构建国际版（global edition）。

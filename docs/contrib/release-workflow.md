@@ -30,7 +30,7 @@ To rebuild one platform, run the workflow manually with the tag and platform. Th
 
 ## Signing
 
-- **macOS** is signed and notarized only when all of `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` are set as repository secrets; otherwise the build is unsigned. macOS only installs auto-updates into a signed app, so unsigned builds must be updated by downloading the new DMG.
+- **macOS** is signed and notarized only when all of `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` are set as repository secrets; otherwise the build is signed ad hoc (`-c.mac.identity=-`), because an unsigned bundle keeps the Electron signature that packaging invalidates and macOS reports it as damaged. Ad hoc builds are not notarized, so after each download users run `xattr -cr "/Applications/Cherry Studio.app"` once, or choose Open Anyway under System Settings › Privacy & Security. macOS only installs auto-updates into a Developer ID-signed app, so these builds must be updated by downloading the new DMG.
 - **Windows** builds are unsigned, so SmartScreen warns on first install.
 
 ## How clients find updates

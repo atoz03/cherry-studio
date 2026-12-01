@@ -107,16 +107,17 @@ jobs:
         run: |
           set -euo pipefail
           sudo -H pip install setuptools
-          # Sign and notarize only when every credential is present; otherwise build unsigned
-          # so forks without Apple certificates still produce installers.
+          # Sign and notarize only when every credential is present; otherwise sign ad hoc, because an
+          # unsigned bundle keeps the Electron signature packaging invalidates, which macOS reports as damaged.
           if [ -n "${CSC_LINK:-}" ] && [ -n "${CSC_KEY_PASSWORD:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
             echo "codesign/notarize: enabled"
+            pnpm build:mac --publish never
           else
-            echo "codesign/notarize: credentials incomplete, building unsigned"
+            echo "codesign/notarize: credentials incomplete, signing ad hoc"
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             export CSC_IDENTITY_AUTO_DISCOVERY=false
+            pnpm build:mac --publish never -c.mac.identity=-
           fi
-          pnpm build:mac --publish never
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}

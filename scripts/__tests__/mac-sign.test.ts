@@ -103,4 +103,21 @@ describe('macOS signing policy', () => {
     expect(entitlements).toMatch(/<dict\s*\/>/)
     expect(entitlements).not.toContain('<key>')
   })
+
+  it('signs release builds ad hoc when the Apple credentials are incomplete', () => {
+    const workflow = parse(readFileSync(path.join(projectRoot, '.github/workflows/release.yml'), 'utf8')) as {
+      jobs: { release: { steps: Array<{ name?: string; run?: string }> } }
+    }
+    const buildMac = workflow.jobs.release.steps.find((step) => step.name === 'Build Mac')
+    const [signedBranch, unsignedBranch] = buildMac?.run?.split(/^\s*else\s*$/m) ?? []
+    const builder = parse(readFileSync(path.join(projectRoot, 'electron-builder.yml'), 'utf8'))
+    const entitlements = readFileSync(path.join(projectRoot, builder.mac.entitlementsInherit), 'utf8')
+
+    // An unsigned bundle keeps the Electron signature packaging invalidates, which macOS reports as damaged.
+    expect(unsignedBranch).toMatch(/pnpm build:mac --publish never -c\.mac\.identity=-(\s|$)/)
+    expect(signedBranch).toContain('pnpm build:mac --publish never')
+    expect(signedBranch).not.toContain('-c.mac.identity')
+    // Ad hoc code has no Team ID, so hardened-runtime library validation would reject Electron Framework.
+    expect(entitlements).toMatch(/<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\s*\/>/)
+  })
 })
